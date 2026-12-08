@@ -22,7 +22,8 @@ public static class Program
         new Application().Run(new MainWindow());
     }
 }
-public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "");
+public record TargetProfile(string Name,string Host,string Port);
+public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "");
 public sealed class MainWindow : Window
 {
     static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(20,26,36));
@@ -31,7 +32,11 @@ public sealed class MainWindow : Window
     static readonly Brush Blue = new SolidColorBrush(Color.FromRgb(77,169,255));
     static readonly Brush Green = new SolidColorBrush(Color.FromRgb(45,211,169));
     static readonly string SettingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NAS-Speed-Monitor","settings.json");
-    readonly TextBox host = new(), port = new(), seconds = new(), engine = new();
+    readonly TextBox host = new(), port = new(), seconds = new(), engine = new(), targetName = new();
+    readonly ComboBox targets = new(){MinWidth=150,Margin=new Thickness(0,3,6,3),Padding=new Thickness(6),DisplayMemberPath="Name"};
+    readonly Grid profileRow = new(){Margin=new Thickness(0,0,0,6)};
+    readonly List<TargetProfile> profiles = new();
+    bool refreshingProfiles;
     readonly TextBlock status = new(){Text="NAS 주소와 측정 엔진을 설정하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap};
     readonly TextBlock summary = new(){Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap};
     readonly Gauge up = new("업로드  ·  PC → NAS",Blue), down = new("다운로드  ·  NAS → PC",Green);
@@ -42,7 +47,7 @@ public sealed class MainWindow : Window
     readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
     public MainWindow()
     {
-        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=790; Height=650; MinWidth=650; MinHeight=570;
+        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=790; Height=700; MinWidth=650; MinHeight=620;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(20)};
@@ -51,11 +56,25 @@ public sealed class MainWindow : Window
         var update=Button("업데이트 확인",async ()=>await CheckUpdate(true)); DockPanel.SetDock(update,Dock.Right);header.Children.Add(update);
         header.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=24,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
         top.Children.Add(header);
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        var targetList=new StackPanel();
+        targetList.Children.Add(new TextBlock{Text="저장된 NAS / 컴퓨터",Foreground=Muted});
+        targetList.Children.Add(targets);profileRow.Children.Add(targetList);
+        Field(profileRow,1,"장치 이름",targetName);
+        var editButtons=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Bottom};
+        editButtons.Children.Add(Button("추가",()=>StoreProfile(false)));
+        editButtons.Children.Add(Button("수정",()=>StoreProfile(true)));
+        editButtons.Children.Add(Button("삭제",DeleteProfile));
+        Grid.SetColumn(editButtons,2);profileRow.Children.Add(editButtons);
+        targets.SelectionChanged+=(_,_)=>{if(!refreshingProfiles && targets.SelectedItem is TargetProfile item){LoadProfile(item);Save();}};
+        top.Children.Add(profileRow);
         var config=new Grid{Margin=new Thickness(0,0,0,6)};
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        Field(config,0,"NAS 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
+        Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
         var engineRow=new DockPanel{Margin=new Thickness(0,0,0,10)};
         var browse=Button("찾기",()=>{var d=new OpenFileDialog{Filter="iPerf3 실행 파일|iperf3.exe|실행 파일|*.exe"};if(d.ShowDialog()==true)engine.Text=d.FileName;});
         DockPanel.SetDock(browse,Dock.Right);engineRow.Children.Add(browse);
@@ -73,8 +92,20 @@ public sealed class MainWindow : Window
         var gauges=new Grid();gauges.ColumnDefinitions.Add(new ColumnDefinition());gauges.ColumnDefinitions.Add(new ColumnDefinition());
         gauges.Children.Add(Wrap(up));var db=Wrap(down);Grid.SetColumn(db,1);gauges.Children.Add(db);content.Children.Add(gauges);
         var graph=Wrap(plot);Grid.SetRow(graph,1);content.Children.Add(graph);root.Children.Add(content);Content=root;
-        try{var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath))??new();host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;engine.Text=s.Engine;}
-        catch{port.Text="5201";seconds.Text="10";}
+        try
+        {
+            var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath))??new();
+            host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;engine.Text=s.Engine;
+            if(s.Profiles!=null)profiles.AddRange(s.Profiles.Where(x=>x!=null&&!string.IsNullOrWhiteSpace(x.Name)&&!string.IsNullOrWhiteSpace(x.Host)));
+            // Migrate the old single address only when no profile list existed.
+            if(s.Profiles==null&&!string.IsNullOrWhiteSpace(s.Host))
+                profiles.Add(new TargetProfile(s.Host,s.Host,s.Port));
+            var selected=profiles.FirstOrDefault(x=>string.Equals(x.Name,s.SelectedName,StringComparison.OrdinalIgnoreCase));
+            if(selected==null&&s.Profiles==null)selected=profiles.FirstOrDefault();
+            RefreshProfiles(selected);
+            if(selected!=null)targetName.Text=selected.Name;
+        }
+        catch{port.Text="5201";seconds.Text="10";RefreshProfiles(null);}
         Closing+=(_,_)=>{active?.Cancel();Save();};
         Loaded+=async (_,_)=>await CheckUpdate(false);
     }
@@ -83,13 +114,55 @@ public sealed class MainWindow : Window
     static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Muted});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
     static void StyleButton(Button b){b.Margin=new Thickness(3,6,3,3);b.Padding=new Thickness(9,7,9,7);b.Background=Panel;b.Foreground=Brushes.White;b.BorderBrush=Muted;}
     static Button Button(string text,Action action){var b=new Button{Content=text};StyleButton(b);b.Click+=(_,_)=>action();return b;}
-    void Save(){try{Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text)));}catch{}}
+    bool Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);
+            var selected=(targets.SelectedItem as TargetProfile)?.Name??"";
+            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text,profiles,selected)));
+            return true;
+        }
+        catch(Exception ex){status.Text="설정 저장 실패: "+ex.Message;return false;}
+    }
+    void RefreshProfiles(TargetProfile? selected)
+    {
+        refreshingProfiles=true;
+        try{targets.ItemsSource=null;targets.ItemsSource=profiles.ToArray();targets.SelectedItem=selected;}
+        finally{refreshingProfiles=false;}
+    }
+    void LoadProfile(TargetProfile item){targetName.Text=item.Name;host.Text=item.Host;port.Text=item.Port;}
+    void StoreProfile(bool edit)
+    {
+        if(active!=null||updating)return;
+        var name=targetName.Text.Trim();var address=host.Text.Trim();
+        if(name.Length==0||address.Length==0||address.StartsWith('-')||address.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535)
+        {status.Text="장치 이름, IP / 호스트 주소, 포트(1~65535)를 입력하세요.";return;}
+        var selected=targets.SelectedItem as TargetProfile;
+        if(edit&&selected==null){status.Text="수정할 장치를 먼저 선택하세요.";return;}
+        if(profiles.Any(x=>string.Equals(x.Name,name,StringComparison.OrdinalIgnoreCase)&&(!edit||x!=selected)))
+        {status.Text="이미 같은 이름이 등록되어 있습니다.";return;}
+        var item=new TargetProfile(name,address,p.ToString(CultureInfo.InvariantCulture));
+        if(edit)profiles[profiles.IndexOf(selected!)]=item;else profiles.Add(item);
+        RefreshProfiles(item);LoadProfile(item);
+        if(Save())status.Text=edit?"장치 수정 완료":"장치 추가 완료";
+    }
+    void DeleteProfile()
+    {
+        if(active!=null||updating||targets.SelectedItem is not TargetProfile item)return;
+        if(MessageBox.Show(this,$"'{item.Name}' 장치를 목록에서 삭제할까요?","장치 삭제",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+        profiles.Remove(item);RefreshProfiles(profiles.FirstOrDefault());
+        if(targets.SelectedItem is TargetProfile next)LoadProfile(next);
+        else{targetName.Clear();host.Clear();port.Text="5201";}
+        if(Save())status.Text="장치 삭제 완료";
+    }
     static void Open(string url)=>Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
     bool updating;
     async Task CheckUpdate(bool manual)
     {
         if(updating||active!=null){if(manual)MessageBox.Show("측정 또는 업데이트 중입니다.");return;}
         updating=true;
+        profileRow.IsEnabled=false;
         foreach(var b in starts)b.IsEnabled=false;
         try
         {
@@ -102,7 +175,7 @@ public sealed class MainWindow : Window
             Application.Current.Shutdown();
         }
         catch(Exception ex){status.Text="업데이트 실패: "+ex.Message;if(manual)MessageBox.Show(status.Text);}
-        finally{updating=false;foreach(var b in starts)b.IsEnabled=true;}
+        finally{updating=false;profileRow.IsEnabled=true;foreach(var b in starts)b.IsEnabled=true;}
     }
     string ResolveEngine()
     {
@@ -127,7 +200,7 @@ public sealed class MainWindow : Window
         {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}
         string exe;try{exe=ResolveEngine();}catch(Exception ex){status.Text=ex.Message;return;}
         Save();using var cts=new CancellationTokenSource();active=cts;
-        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=false;
+        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=profileRow.IsEnabled=false;
         upSamples.Clear();downSamples.Clear();up.Reset();down.Reset();plot.Clear();summary.Text="";
         try
         {
@@ -141,7 +214,7 @@ public sealed class MainWindow : Window
         }
         catch(OperationCanceledException){status.Text="측정 중단 또는 시간 초과 · 부분 결과"; }
         catch(Exception ex){status.Text="측정 실패: "+ex.Message;}
-        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=true;}
+        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=profileRow.IsEnabled=true;}
     }
     static double Average(List<(double Time,double Rate)> s)=>s.Sum(x=>x.Time*x.Rate)/s.Sum(x=>x.Time);
     static string Result(string name,List<(double Time,double Rate)> s)=>s.Count==0?"":$"{name} 평균 {Average(s):F3} Gbps";
