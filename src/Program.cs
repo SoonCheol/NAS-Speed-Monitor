@@ -18,11 +18,16 @@ namespace NasSpeedMonitor;
 public static class Program
 {
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
-        if(args.Length==4 && args[0]=="--apply-update"){SelfUpdate.Apply(args);return;}
+        if(args.Length==1 && args[0]=="--prepare-engine")
+        {
+            try{EngineProvisioner.PrepareAsync().GetAwaiter().GetResult();return 0;}
+            catch{return 1;}
+        }
+        if(args.Length==4 && args[0]=="--apply-update"){SelfUpdate.Apply(args);return 0;}
         if(args.Length==3 && args[0]=="--finish-update")SelfUpdate.CleanupLater(args[1],args[2]);
-        new Application().Run(new MainWindow());
+        return new Application().Run(new MainWindow());
     }
 }
 public record TargetProfile(string Name,string Host,string Port);
@@ -35,14 +40,16 @@ public sealed class MainWindow : Window
     static readonly Brush Blue = new SolidColorBrush(Color.FromRgb(77,169,255));
     static readonly Brush Green = new SolidColorBrush(Color.FromRgb(45,211,169));
     static readonly string SettingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NAS-Speed-Monitor","settings.json");
-    readonly TextBox host = new(), port = new(), seconds = new(), engine = new(), targetName = new();
+    readonly TextBox host = new(), port = new(), seconds = new(), targetName = new();
+    bool preparingEngine, serverMode;
+    readonly Button serverButton=new(){Content="상대 PC 대기"};
     readonly ComboBox targets = new(){MinWidth=150,Margin=new Thickness(0,3,6,3),Padding=new Thickness(6),DisplayMemberPath="Name"};
     readonly Grid profileRow = new(){Margin=new Thickness(0,0,0,6)};
     readonly List<TargetProfile> profiles = new();
     bool refreshingProfiles;
     bool useMbps;
     readonly Button mbpsButton=new(){Content="Mbps"},gbpsButton=new(){Content="Gbps"};
-    readonly TextBlock status = new(){Text="NAS 주소와 측정 엔진을 설정하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap};
+    readonly TextBlock status = new(){Text="상대 NAS 또는 컴퓨터의 주소를 선택하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap};
     readonly TextBlock summary = new(){Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap};
     readonly Gauge up = new("업로드  ·  PC → NAS",Blue), down = new("다운로드  ·  NAS → PC",Green);
     readonly Plot plot = new();
@@ -81,13 +88,8 @@ public sealed class MainWindow : Window
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
-        top.Children.Add(new TextBlock{Text="iPerf3 실행 파일 경로 (자동 검색 시 비워 두세요)",Foreground=Muted,FontSize=12});
-        var engineRow=new DockPanel{Margin=new Thickness(0,0,0,2)};
-        var browse=Button("찾기",()=>{var d=new OpenFileDialog{Filter="iPerf3 실행 파일|iperf3.exe|실행 파일|*.exe"};if(d.ShowDialog()==true)engine.Text=d.FileName;});
-        DockPanel.SetDock(browse,Dock.Right);engineRow.Children.Add(browse);
-        var get=Button("iPerf3 받기",()=>Open("https://github.com/ar51an/iperf3-win-builds/releases"));DockPanel.SetDock(get,Dock.Right);engineRow.Children.Add(get);
-        engine.ToolTip="iperf3.exe 경로 (비어 있으면 프로그램 폴더 또는 PATH 검색)";StyleInput(engine);engineRow.Children.Add(engine);top.Children.Add(engineRow);
         var unitRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,3,3)};
+        StyleButton(serverButton);serverButton.Click+=(_,_)=>ShowServerMode();unitRow.Children.Add(serverButton);
         unitRow.Children.Add(new TextBlock{Text="속도 단위",Foreground=Muted,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
         StyleButton(mbpsButton);StyleButton(gbpsButton);
         mbpsButton.MinWidth=76;gbpsButton.MinWidth=76;
@@ -109,7 +111,7 @@ public sealed class MainWindow : Window
         try
         {
             var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath))??new();
-            host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;engine.Text=s.Engine;
+            host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;
             if(s.Profiles!=null)profiles.AddRange(s.Profiles.Where(x=>x!=null&&!string.IsNullOrWhiteSpace(x.Name)&&!string.IsNullOrWhiteSpace(x.Host)));
             // Migrate the old single address only when no profile list existed.
             if(s.Profiles==null&&!string.IsNullOrWhiteSpace(s.Host))
@@ -123,7 +125,7 @@ public sealed class MainWindow : Window
         catch{port.Text="5201";seconds.Text="10";RefreshProfiles(null);}
         SetUnit(useMbps,false);
         Closing+=(_,_)=>{active?.Cancel();Save();};
-        Loaded+=async (_,_)=>await CheckUpdate(false);
+        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded)await CheckUpdate(false);};
     }
     sealed record LocalAddress(string Adapter,string Address,string Family);
     void ShowLocalAddresses()
@@ -215,7 +217,7 @@ public sealed class MainWindow : Window
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);
             var selected=(targets.SelectedItem as TargetProfile)?.Name??"";
-            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text,profiles,selected,useMbps?"Mbps":"Gbps")));
+            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,"",profiles,selected,useMbps?"Mbps":"Gbps")));
             return true;
         }
         catch(Exception ex){status.Text="설정 저장 실패: "+ex.Message;return false;}
@@ -255,7 +257,7 @@ public sealed class MainWindow : Window
     bool updating;
     async Task CheckUpdate(bool manual)
     {
-        if(updating||active!=null){if(manual)MessageBox.Show("측정 또는 업데이트 중입니다.");return;}
+        if(updating||active!=null||serverMode||preparingEngine){if(manual)MessageBox.Show("측정, 대기 또는 업데이트 중입니다.");return;}
         updating=true;
         profileRow.IsEnabled=false;
         foreach(var b in starts)b.IsEnabled=false;
@@ -272,33 +274,92 @@ public sealed class MainWindow : Window
         catch(Exception ex){status.Text="업데이트 실패: "+ex.Message;if(manual)MessageBox.Show(status.Text);}
         finally{updating=false;profileRow.IsEnabled=true;foreach(var b in starts)b.IsEnabled=true;}
     }
-    string ResolveEngine()
+    async Task InitializeEngine()
     {
-        if(!string.IsNullOrWhiteSpace(engine.Text))
+        preparingEngine=true;
+        foreach(var b in starts)b.IsEnabled=false;serverButton.IsEnabled=false;
+        status.Text="iPerf3 측정 엔진 준비 중…";
+        try
         {
-            var path=System.IO.Path.GetFullPath(engine.Text.Trim());
-            if(!File.Exists(path))throw new FileNotFoundException("지정한 iPerf3 파일을 찾을 수 없습니다.",path);
-            return path;
+            await EngineProvisioner.PrepareAsync();
+            status.Text="측정 준비 완료 · 상대 장치를 선택하세요.";
         }
-        var local=System.IO.Path.Combine(AppContext.BaseDirectory,"iperf3.exe");if(File.Exists(local))return local;
-        foreach(var dir in (Environment.GetEnvironmentVariable("PATH")??"").Split(';',StringSplitOptions.RemoveEmptyEntries))
+        catch(Exception ex){status.Text="엔진 준비 실패: "+ex.Message+" · 측정 버튼을 누르면 다시 시도합니다.";}
+        finally{preparingEngine=false;foreach(var b in starts)b.IsEnabled=true;serverButton.IsEnabled=true;}
+    }
+    void ShowServerMode()
+    {
+        if(active!=null||updating||preparingEngine||serverMode)return;
+        serverMode=true;
+        try
         {
-            try{var p=System.IO.Path.Combine(dir.Trim().Trim('"'),"iperf3.exe");if(File.Exists(p))return System.IO.Path.GetFullPath(p);}catch{}
+            var dialog=new Window{Owner=this,Title="상대 PC 대기 모드 (iPerf3 서버)",Width=530,Height=330,MinWidth=440,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var root=new StackPanel{Margin=new Thickness(18)};
+            root.Children.Add(new TextBlock{Text="이 컴퓨터에서 전송 요청을 받습니다.",FontSize=20,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
+            root.Children.Add(new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n측정하는 PC에서 이 컴퓨터의 IP와 포트를 등록하세요. 신뢰하는 내부 네트워크에서만 사용하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
+            var portBox=new TextBox{Text="5201",Width=125,HorizontalAlignment=HorizontalAlignment.Left};StyleInput(portBox);
+            root.Children.Add(new TextBlock{Text="대기 포트",Margin=new Thickness(0,8,0,0)});root.Children.Add(portBox);
+            var info=new TextBlock{Text="대기 중이 아닙니다.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,MinHeight=45,Margin=new Thickness(0,8,0,0)};root.Children.Add(info);
+            var row=new StackPanel{Orientation=Orientation.Horizontal};
+            root.Children.Add(row);
+            Process? server=null;
+            CancellationTokenSource? session=null;
+            bool closed=false;
+            var start=new Button{Content="대기 시작"};StyleButton(start);
+            var end=new Button{Content="대기 중지",IsEnabled=false};StyleButton(end,true);
+            row.Children.Add(start);row.Children.Add(end);row.Children.Add(Button("내 IP 확인",ShowLocalAddresses));row.Children.Add(Button("닫기",dialog.Close));
+            void Stop()
+            {
+                session?.Cancel();
+                try{if(server!=null&&!server.HasExited)server.Kill(true);}catch{}
+            }
+            end.Click+=(_,_)=>Stop();
+            dialog.Closing+=(_,_)=>{closed=true;Stop();};
+            start.Click+=async (_,_)=>
+            {
+                if(session!=null)return;
+                if(!int.TryParse(portBox.Text,out var listenPort)||listenPort<1||listenPort>65535){info.Text="포트는 1~65535 사이로 입력하세요.";return;}
+                using var cts=new CancellationTokenSource();session=cts;
+                start.IsEnabled=false;end.IsEnabled=true;portBox.IsEnabled=false;
+                info.Text="측정 엔진 준비 중…";
+                try
+                {
+                    var exe=await EngineProvisioner.PrepareAsync(cts.Token);
+                    cts.Token.ThrowIfCancellationRequested();
+                    var psi=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!};
+                    foreach(var arg in new[]{"-s","-p",listenPort.ToString(CultureInfo.InvariantCulture),"--forceflush"})psi.ArgumentList.Add(arg);
+                    using var process=Process.Start(psi)??throw new InvalidOperationException("대기 서버 실행 실패");
+                    server=process;
+                    using var registration=cts.Token.Register(()=>{try{if(!process.HasExited)process.Kill(true);}catch{}});
+                    info.Text=$"포트 {listenPort}에서 서버 시작 중…";
+                    process.OutputDataReceived+=(_,e)=>{if(e.Data?.Contains("Server listening",StringComparison.OrdinalIgnoreCase)==true)Dispatcher.BeginInvoke(new Action(()=>{if(!closed&&!cts.IsCancellationRequested)info.Text=$"연결 대기 중 · TCP {listenPort}";}));};
+                    var errors=process.StandardError.ReadToEndAsync();
+                    process.BeginOutputReadLine();
+                    await process.WaitForExitAsync();
+                    var stderr=await errors;
+                    if(!closed)info.Text=cts.IsCancellationRequested?"대기 중지됨.":$"대기 서버 종료 (코드 {process.ExitCode}) {stderr.Trim()}";
+                }
+                catch(OperationCanceledException){if(!closed)info.Text="대기 중지됨.";}
+                catch(Exception ex){if(!closed)info.Text="대기 실패: "+ex.Message;}
+                finally{server=null;session=null;if(!closed){start.IsEnabled=true;end.IsEnabled=false;portBox.IsEnabled=true;}}
+            };
+            dialog.Content=root;dialog.ShowDialog();
         }
-        throw new FileNotFoundException("iPerf3를 설치하거나 iperf3.exe 경로를 지정하세요.");
+        finally{serverMode=false;}
     }
     async Task Run(string mode)
     {
-        if(active!=null||updating)return;
+        if(active!=null||updating||serverMode||preparingEngine)return;
         var h=host.Text.Trim();
         if(h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535||!int.TryParse(seconds.Text,out int t)||t<1||t>300)
         {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}
-        string exe;try{exe=ResolveEngine();}catch(Exception ex){status.Text=ex.Message;return;}
         Save();using var cts=new CancellationTokenSource();active=cts;
-        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=profileRow.IsEnabled=false;
+        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=serverButton.IsEnabled=false;
         upSamples.Clear();downSamples.Clear();up.Reset();down.Reset();plot.Clear();summary.Text="";
         try
         {
+            status.Text="측정 엔진 확인 중…";
+            var exe=await EngineProvisioner.PrepareAsync(cts.Token);
             foreach(var phase in mode=="both"?new[]{"up","down"}:new[]{mode})
             {
                 status.Text=phase=="up"?"업로드 측정 중…":phase=="down"?"다운로드 측정 중…":"양방향 동시 측정 중…";
@@ -309,7 +370,7 @@ public sealed class MainWindow : Window
         }
         catch(OperationCanceledException){status.Text="측정 중단 또는 시간 초과 · 부분 결과"; }
         catch(Exception ex){status.Text="측정 실패: "+ex.Message;}
-        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=profileRow.IsEnabled=true;}
+        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=serverButton.IsEnabled=true;}
     }
     static double Average(List<(double Time,double Rate)> s)=>s.Sum(x=>x.Time*x.Rate)/s.Sum(x=>x.Time);
     static string Unit(bool mbps)=>mbps?"Mbps":"Gbps";
