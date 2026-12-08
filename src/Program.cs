@@ -11,6 +11,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Shell;
+using System.Windows.Markup;
 using Microsoft.Win32;
 
 namespace NasSpeedMonitor;
@@ -34,7 +36,13 @@ public record TargetProfile(string Name,string Host,string Port);
 public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps");
 public sealed class MainWindow : Window
 {
-    static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(20,26,36));
+    static Brush Paint(string hex)=>(Brush)new BrushConverter().ConvertFromString(hex)!;
+    static readonly Brush Bg = Paint("#25252d");
+    static readonly Brush Chrome = Paint("#342d40");
+    static readonly Brush Frame = Paint("#776587");
+    static readonly Brush FieldBg = Paint("#302e39");
+    static readonly Brush FieldEdge = Paint("#61586e");
+    static readonly Brush ControlsBg = Paint("#2c2935");
     static readonly Brush Panel = new SolidColorBrush(Color.FromRgb(30,40,54));
     static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(167,182,200));
     static readonly Brush Blue = new SolidColorBrush(Color.FromRgb(77,169,255));
@@ -62,13 +70,17 @@ public sealed class MainWindow : Window
         Title=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
-        var root=new DockPanel{Margin=new Thickness(20)};
+        WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.CanResize;
+        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0),UseAeroCaptionButtons=false});
+        var shell=new DockPanel{LastChildFill=true,Background=Bg};
+        var titleBar=BuildTitleBar();DockPanel.SetDock(titleBar,Dock.Top);shell.Children.Add(titleBar);
+        var root=new DockPanel{Margin=new Thickness(14,10,14,12)};shell.Children.Add(root);
+        var frame=new Border{BorderBrush=Frame,BorderThickness=new Thickness(2),Child=shell};
+        StateChanged+=(_,_)=>frame.BorderThickness=WindowState==WindowState.Maximized?new Thickness(0):new Thickness(2);
+        Content=frame;
         var top=new StackPanel(); DockPanel.SetDock(top,Dock.Top); root.Children.Add(top);
-        var header=new DockPanel{Margin=new Thickness(0,0,0,12)};
-        var update=Button("업데이트 확인",async ()=>await CheckUpdate(true)); DockPanel.SetDock(update,Dock.Right);header.Children.Add(update);
-        var myIp=Button("내 IP 확인",ShowLocalAddresses);DockPanel.SetDock(myIp,Dock.Right);header.Children.Add(myIp);
-        header.Children.Add(new TextBlock{Text=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}",FontSize=22,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
-        top.Children.Add(header);
+        var settingsPanel=new StackPanel();
+        StyleTargetCombo(targets);
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
@@ -82,22 +94,31 @@ public sealed class MainWindow : Window
         editButtons.Children.Add(Button("삭제",DeleteProfile));
         Grid.SetColumn(editButtons,2);profileRow.Children.Add(editButtons);
         targets.SelectionChanged+=(_,_)=>{if(!refreshingProfiles && targets.SelectedItem is TargetProfile item){LoadProfile(item);Save();}};
-        top.Children.Add(profileRow);
+        settingsPanel.Children.Add(profileRow);
         var config=new Grid{Margin=new Thickness(0,0,0,6)};
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
-        var unitRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,3,3)};
-        StyleButton(serverButton);serverButton.Click+=(_,_)=>ShowServerMode();unitRow.Children.Add(serverButton);
+        Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);settingsPanel.Children.Add(config);
+        top.Children.Add(new Border{Background=ControlsBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Padding=new Thickness(10,8,10,4),Child=settingsPanel});
+        var toolbar=new DockPanel{Margin=new Thickness(0,3,0,5),LastChildFill=false};
+        var tools=new StackPanel{Orientation=Orientation.Horizontal};
+        DockPanel.SetDock(tools,Dock.Left);toolbar.Children.Add(tools);
+        tools.Children.Add(Button("내 IP 확인",ShowLocalAddresses));
+        tools.Children.Add(Button("업데이트 확인",async ()=>await CheckUpdate(true)));
+        var unitRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        DockPanel.SetDock(unitRow,Dock.Right);toolbar.Children.Add(unitRow);
+        StyleButton(serverButton);serverButton.Click+=(_,_)=>ShowServerMode();tools.Children.Add(serverButton);
         unitRow.Children.Add(new TextBlock{Text="속도 단위",Foreground=Muted,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
         StyleButton(mbpsButton);StyleButton(gbpsButton);
         mbpsButton.MinWidth=76;gbpsButton.MinWidth=76;
         mbpsButton.Click+=(_,_)=>SetUnit(true,true);
         gbpsButton.Click+=(_,_)=>SetUnit(false,true);
-        unitRow.Children.Add(mbpsButton);unitRow.Children.Add(gbpsButton);top.Children.Add(unitRow);
+        unitRow.Children.Add(mbpsButton);unitRow.Children.Add(gbpsButton);top.Children.Add(toolbar);
         var bottom=new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
-        bottom.Children.Add(summary);bottom.Children.Add(status);
+        var statusPanel=new StackPanel{Margin=new Thickness(0,3,0,0)};
+        statusPanel.Children.Add(summary);statusPanel.Children.Add(status);
+        bottom.Children.Add(new Border{Background=ControlsBg,CornerRadius=new CornerRadius(5),Padding=new Thickness(9,6,9,6),Child=statusPanel});
         var buttons=new UniformGridCompat(5);bottom.Children.Add(buttons);
         foreach(var item in new[]{("업로드","up"),("다운로드","down"),("전체 측정","both"),("동시 측정","bidir")})
         {
@@ -107,7 +128,7 @@ public sealed class MainWindow : Window
         var content=new Grid();content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(4,GridUnitType.Star)});content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1.6,GridUnitType.Star)});
         var gauges=new Grid();gauges.ColumnDefinitions.Add(new ColumnDefinition());gauges.ColumnDefinitions.Add(new ColumnDefinition());
         gauges.Children.Add(Wrap(up));var db=Wrap(down);Grid.SetColumn(db,1);gauges.Children.Add(db);content.Children.Add(gauges);
-        var graph=Wrap(plot);Grid.SetRow(graph,1);content.Children.Add(graph);root.Children.Add(content);Content=root;
+        var graph=Wrap(plot);Grid.SetRow(graph,1);content.Children.Add(graph);root.Children.Add(content);
         try
         {
             var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath))??new();
@@ -126,6 +147,98 @@ public sealed class MainWindow : Window
         SetUnit(useMbps,false);
         Closing+=(_,_)=>{active?.Cancel();Save();};
         Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded)await CheckUpdate(false);};
+    }
+    UIElement BuildTitleBar()
+    {
+        var bar=new DockPanel{Height=34,Background=Chrome,LastChildFill=true};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,5,0)};
+        DockPanel.SetDock(buttons,Dock.Right);bar.Children.Add(buttons);
+        string pinGeometry="M16,3 L8,3 9,10 5,14 5,16 19,16 19,14 15,10 Z M12,16 L12,21";
+        string maxGeometry="M6,6 L18,6 18,18 6,18 Z";
+        string restoreGeometry="M5,9 L15,9 15,19 5,19 Z M9,9 L9,5 19,5 19,15 15,15";
+        System.Windows.Shapes.Path Glyph(string geometry)=>new(){Data=Geometry.Parse(geometry),Stroke=Paint("#dedbe5"),StrokeThickness=1.8,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round,Width=17,Height=17,Stretch=Stretch.Uniform};
+        Button Caption(string geometry,string tip,Action action,bool close=false)
+        {
+            var b=new Button{Content=Glyph(geometry),ToolTip=tip,Width=34,Height=26,Focusable=false};
+            StyleButton(b,false,true,close);b.Margin=new Thickness(1,0,1,0);b.Padding=new Thickness(0);
+            WindowChrome.SetIsHitTestVisibleInChrome(b,true);
+            System.Windows.Automation.AutomationProperties.SetName(b,tip);
+            b.Click+=(_,_)=>action();buttons.Children.Add(b);return b;
+        }
+        Button? pin=null;
+        pin=Caption(pinGeometry,"항상 위",()=>{
+            Topmost=!Topmost;
+            if(Topmost){pin!.Background=Paint("#59406e");pin.BorderBrush=Paint("#a875db");}
+            else{pin!.ClearValue(BackgroundProperty);pin.ClearValue(BorderBrushProperty);}
+        });
+        Caption("M5,12 L19,12","최소화",()=>SystemCommands.MinimizeWindow(this));
+        var max=Caption(maxGeometry,"최대화 / 복원",()=>{if(WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(this);else SystemCommands.MaximizeWindow(this);});
+        StateChanged+=(_,_)=>max.Content=Glyph(WindowState==WindowState.Maximized?restoreGeometry:maxGeometry);
+        Caption("M6,6 L18,18 M18,6 L6,18","닫기",()=>SystemCommands.CloseWindow(this),true);
+        var identity=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(11,0,0,0)};
+        var mark=new Border{Width=19,Height=19,CornerRadius=new CornerRadius(4),Background=Paint("#59406e"),Margin=new Thickness(0,0,8,0),Child=Glyph("M4,10 L20,10 M16,6 L20,10 16,14 M20,17 L4,17 M8,13 L4,17 8,21")};
+        identity.Children.Add(mark);
+        identity.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Paint("#f0edf5"),VerticalAlignment=VerticalAlignment.Center});
+        identity.Children.Add(new TextBlock{Text="v"+SelfUpdate.Current.ToString(3),FontSize=11,Foreground=Paint("#c7b9d5"),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Center});
+        bar.Children.Add(identity);return bar;
+    }
+    static void StyleTargetCombo(ComboBox combo)
+    {
+        const string xaml="""
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="{x:Type ComboBox}">
+ <Setter Property="Foreground" Value="#f0edf5"/>
+ <Setter Property="Background" Value="#302e39"/>
+ <Setter Property="BorderBrush" Value="#61586e"/>
+ <Setter Property="Height" Value="32"/>
+ <Setter Property="ItemContainerStyle">
+  <Setter.Value>
+   <Style TargetType="{x:Type ComboBoxItem}">
+    <Setter Property="Foreground" Value="#f0edf5"/>
+    <Setter Property="Padding" Value="9,6"/>
+    <Setter Property="Template">
+     <Setter.Value>
+      <ControlTemplate TargetType="{x:Type ComboBoxItem}">
+       <Border x:Name="item" Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="item" Property="Background" Value="#59406e"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="item" Property="Background" Value="#4d455a"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </Setter.Value>
+    </Setter>
+   </Style>
+  </Setter.Value>
+ </Setter>
+ <Setter Property="Template">
+  <Setter.Value>
+   <ControlTemplate TargetType="{x:Type ComboBox}">
+    <Grid>
+     <ToggleButton x:Name="toggle" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+      <ToggleButton.Template>
+       <ControlTemplate TargetType="{x:Type ToggleButton}">
+        <Border x:Name="field" Background="#302e39" BorderBrush="#61586e" BorderThickness="1" CornerRadius="5">
+         <Path Data="M0,0 L4,4 8,0" Stroke="#c7b9d5" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+        </Border>
+        <ControlTemplate.Triggers>
+         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="#a875db"/></Trigger>
+         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="field" Property="Opacity" Value="0.6"/></Trigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate>
+      </ToggleButton.Template>
+     </ToggleButton>
+     <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0,28,0" TextElement.Foreground="#f0edf5"/>
+     <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+      <Border Background="#302e39" BorderBrush="#776587" BorderThickness="1" CornerRadius="5" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="260">
+       <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+      </Border>
+     </Popup>
+    </Grid>
+   </ControlTemplate>
+  </Setter.Value>
+ </Setter>
+</Style>
+""";
+        combo.Style=(Style)XamlReader.Parse(xaml);
     }
     sealed record LocalAddress(string Adapter,string Address,string Family);
     void ShowLocalAddresses()
@@ -167,24 +280,24 @@ public sealed class MainWindow : Window
         catch(Exception ex){MessageBox.Show(this,"IP 확인 실패: "+ex.Message);}
     }
     static Border Wrap(UIElement child)=>new(){Background=Panel,CornerRadius=new CornerRadius(10),Margin=new Thickness(3),Padding=new Thickness(8),Child=child};
-    static void StyleInput(TextBox t){t.Padding=new Thickness(7,5,7,5);t.Background=Panel;t.Foreground=Brushes.White;t.BorderBrush=Muted;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
-    static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Muted});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
-    static void StyleButton(Button b,bool danger=false)
+    static void StyleInput(TextBox t){t.Padding=new Thickness(8,5,8,5);t.Height=32;t.Background=FieldBg;t.Foreground=Brushes.White;t.BorderBrush=FieldEdge;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
+    static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Paint("#c7b9d5"),FontSize=12});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
+    static void StyleButton(Button b,bool danger=false,bool caption=false,bool captionClose=false)
     {
         static Brush ColorBrush(byte r,byte g,byte b)=>new SolidColorBrush(Color.FromRgb(r,g,b));
         var style=new Style(typeof(Button));
-        style.Setters.Add(new Setter(BackgroundProperty,danger?ColorBrush(145,49,55):Panel));
+        style.Setters.Add(new Setter(BackgroundProperty,caption?Brushes.Transparent:danger?ColorBrush(145,49,55):Paint("#4d455a")));
         style.Setters.Add(new Setter(ForegroundProperty,Brushes.White));
-        style.Setters.Add(new Setter(BorderBrushProperty,danger?ColorBrush(205,101,105):Muted));
+        style.Setters.Add(new Setter(BorderBrushProperty,caption?Paint("#80776587"):danger?ColorBrush(205,101,105):FieldEdge));
         style.Setters.Add(new Setter(BorderThicknessProperty,new Thickness(1)));
-        style.Setters.Add(new Setter(PaddingProperty,new Thickness(9,7,9,7)));
+        style.Setters.Add(new Setter(PaddingProperty,new Thickness(10,6,10,6)));
         style.Setters.Add(new Setter(HorizontalContentAlignmentProperty,HorizontalAlignment.Center));
         style.Setters.Add(new Setter(VerticalContentAlignmentProperty,VerticalAlignment.Center));
         var border=new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(BackgroundProperty));
         border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(BorderBrushProperty));
         border.SetValue(Border.BorderThicknessProperty,new TemplateBindingExtension(BorderThicknessProperty));
-        border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));
+        border.SetValue(Border.CornerRadiusProperty,new CornerRadius(5));
         border.SetValue(Border.PaddingProperty,new TemplateBindingExtension(PaddingProperty));
         var presenter=new FrameworkElementFactory(typeof(ContentPresenter));
         presenter.SetValue(ContentPresenter.ContentProperty,new TemplateBindingExtension(ContentControl.ContentProperty));
@@ -203,11 +316,11 @@ public sealed class MainWindow : Window
             trigger.Setters.Add(new Setter(BorderBrushProperty,outline));
             style.Triggers.Add(trigger);
         }
-        State(IsMouseOverProperty,danger?ColorBrush(177,65,70):ColorBrush(48,68,89),Brushes.White,Blue);
-        State(System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty,danger?ColorBrush(113,37,42):ColorBrush(35,52,72),Brushes.White,Blue);
+        State(IsMouseOverProperty,captionClose?Paint("#63323e"):danger?ColorBrush(177,65,70):caption?Paint("#50776587"):Paint("#604d76"),Brushes.White,captionClose?Paint("#d2788a"):Paint("#a875db"));
+        State(System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty,danger?ColorBrush(113,37,42):Paint("#67458d"),Brushes.White,Paint("#a875db"));
         var focus=new Trigger{Property=IsKeyboardFocusedProperty,Value=true};
         focus.Setters.Add(new Setter(BorderBrushProperty,Blue));style.Triggers.Add(focus);
-        State(IsEnabledProperty,ColorBrush(39,44,53),ColorBrush(137,146,160),ColorBrush(65,73,84));
+        State(IsEnabledProperty,Paint("#32303a"),Paint("#91899b"),Paint("#4d4656"));
         b.Margin=new Thickness(3,6,3,3);b.Style=style;
     }
     static Button Button(string text,Action action){var b=new Button{Content=text};StyleButton(b);b.Click+=(_,_)=>action();return b;}
@@ -382,7 +495,7 @@ public sealed class MainWindow : Window
         var selected=mbps?mbpsButton:gbpsButton;
         var other=mbps?gbpsButton:mbpsButton;
         other.ClearValue(BackgroundProperty);other.ClearValue(BorderBrushProperty);
-        selected.Background=new SolidColorBrush(Color.FromRgb(38,85,128));selected.BorderBrush=Blue;
+        selected.Background=Paint("#59406e");selected.BorderBrush=Paint("#a875db");
         up.SetUnit(mbps);down.SetUnit(mbps);plot.SetUnit(mbps);
         if(summary.Text.Length>0)summary.Text=string.Join("   |   ",new[]{Result("업로드",upSamples),Result("다운로드",downSamples)}.Where(s=>s.Length>0));
         if(save)Save();
