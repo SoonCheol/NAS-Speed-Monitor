@@ -26,7 +26,7 @@ public static class Program
     }
 }
 public record TargetProfile(string Name,string Host,string Port);
-public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "");
+public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps");
 public sealed class MainWindow : Window
 {
     static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(20,26,36));
@@ -40,6 +40,8 @@ public sealed class MainWindow : Window
     readonly Grid profileRow = new(){Margin=new Thickness(0,0,0,6)};
     readonly List<TargetProfile> profiles = new();
     bool refreshingProfiles;
+    bool useMbps;
+    readonly Button mbpsButton=new(){Content="Mbps"},gbpsButton=new(){Content="Gbps"};
     readonly TextBlock status = new(){Text="NAS 주소와 측정 엔진을 설정하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap};
     readonly TextBlock summary = new(){Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap};
     readonly Gauge up = new("업로드  ·  PC → NAS",Blue), down = new("다운로드  ·  NAS → PC",Green);
@@ -50,7 +52,7 @@ public sealed class MainWindow : Window
     readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
     public MainWindow()
     {
-        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=790; Height=700; MinWidth=650; MinHeight=620;
+        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(20)};
@@ -79,11 +81,19 @@ public sealed class MainWindow : Window
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
-        var engineRow=new DockPanel{Margin=new Thickness(0,0,0,10)};
+        top.Children.Add(new TextBlock{Text="iPerf3 실행 파일 경로 (자동 검색 시 비워 두세요)",Foreground=Muted,FontSize=12});
+        var engineRow=new DockPanel{Margin=new Thickness(0,0,0,2)};
         var browse=Button("찾기",()=>{var d=new OpenFileDialog{Filter="iPerf3 실행 파일|iperf3.exe|실행 파일|*.exe"};if(d.ShowDialog()==true)engine.Text=d.FileName;});
         DockPanel.SetDock(browse,Dock.Right);engineRow.Children.Add(browse);
         var get=Button("iPerf3 받기",()=>Open("https://github.com/ar51an/iperf3-win-builds/releases"));DockPanel.SetDock(get,Dock.Right);engineRow.Children.Add(get);
         engine.ToolTip="iperf3.exe 경로 (비어 있으면 프로그램 폴더 또는 PATH 검색)";StyleInput(engine);engineRow.Children.Add(engine);top.Children.Add(engineRow);
+        var unitRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,3,3)};
+        unitRow.Children.Add(new TextBlock{Text="속도 단위",Foreground=Muted,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
+        StyleButton(mbpsButton);StyleButton(gbpsButton);
+        mbpsButton.MinWidth=76;gbpsButton.MinWidth=76;
+        mbpsButton.Click+=(_,_)=>SetUnit(true,true);
+        gbpsButton.Click+=(_,_)=>SetUnit(false,true);
+        unitRow.Children.Add(mbpsButton);unitRow.Children.Add(gbpsButton);top.Children.Add(unitRow);
         var bottom=new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
         bottom.Children.Add(summary);bottom.Children.Add(status);
         var buttons=new UniformGridCompat(5);bottom.Children.Add(buttons);
@@ -92,7 +102,7 @@ public sealed class MainWindow : Window
             var mode=item.Item2;var b=Button(item.Item1,async ()=>await Run(mode));starts.Add(b);buttons.Children.Add(b);
         }
         StyleButton(stop,true);stop.Click+=(_,_)=>active?.Cancel();buttons.Children.Add(stop);
-        var content=new Grid();content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(3,GridUnitType.Star)});content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(2,GridUnitType.Star)});
+        var content=new Grid();content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(4,GridUnitType.Star)});content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1.6,GridUnitType.Star)});
         var gauges=new Grid();gauges.ColumnDefinitions.Add(new ColumnDefinition());gauges.ColumnDefinitions.Add(new ColumnDefinition());
         gauges.Children.Add(Wrap(up));var db=Wrap(down);Grid.SetColumn(db,1);gauges.Children.Add(db);content.Children.Add(gauges);
         var graph=Wrap(plot);Grid.SetRow(graph,1);content.Children.Add(graph);root.Children.Add(content);Content=root;
@@ -108,8 +118,10 @@ public sealed class MainWindow : Window
             if(selected==null&&s.Profiles==null)selected=profiles.FirstOrDefault();
             RefreshProfiles(selected);
             if(selected!=null)targetName.Text=selected.Name;
+            useMbps=string.Equals(s.SpeedUnit,"Mbps",StringComparison.OrdinalIgnoreCase);
         }
         catch{port.Text="5201";seconds.Text="10";RefreshProfiles(null);}
+        SetUnit(useMbps,false);
         Closing+=(_,_)=>{active?.Cancel();Save();};
         Loaded+=async (_,_)=>await CheckUpdate(false);
     }
@@ -203,7 +215,7 @@ public sealed class MainWindow : Window
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);
             var selected=(targets.SelectedItem as TargetProfile)?.Name??"";
-            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text,profiles,selected)));
+            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text,profiles,selected,useMbps?"Mbps":"Gbps")));
             return true;
         }
         catch(Exception ex){status.Text="설정 저장 실패: "+ex.Message;return false;}
@@ -300,7 +312,20 @@ public sealed class MainWindow : Window
         finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=profileRow.IsEnabled=true;}
     }
     static double Average(List<(double Time,double Rate)> s)=>s.Sum(x=>x.Time*x.Rate)/s.Sum(x=>x.Time);
-    static string Result(string name,List<(double Time,double Rate)> s)=>s.Count==0?"":$"{name} 평균 {Average(s):F3} Gbps";
+    static string Unit(bool mbps)=>mbps?"Mbps":"Gbps";
+    static string RateText(double gbps,bool mbps)=>mbps?(gbps*1000).ToString("F1"):gbps.ToString("F3");
+    string Result(string name,List<(double Time,double Rate)> s)=>s.Count==0?"":$"{name} 평균 {RateText(Average(s),useMbps)} {Unit(useMbps)}";
+    void SetUnit(bool mbps,bool save)
+    {
+        useMbps=mbps;
+        var selected=mbps?mbpsButton:gbpsButton;
+        var other=mbps?gbpsButton:mbpsButton;
+        other.ClearValue(BackgroundProperty);other.ClearValue(BorderBrushProperty);
+        selected.Background=new SolidColorBrush(Color.FromRgb(38,85,128));selected.BorderBrush=Blue;
+        up.SetUnit(mbps);down.SetUnit(mbps);plot.SetUnit(mbps);
+        if(summary.Text.Length>0)summary.Text=string.Join("   |   ",new[]{Result("업로드",upSamples),Result("다운로드",downSamples)}.Where(s=>s.Length>0));
+        if(save)Save();
+    }
     async Task Measure(string exe,string h,int p,int t,string mode,CancellationToken token)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(t+20));var ct=deadline.Token;
@@ -351,41 +376,75 @@ public sealed class MainWindow : Window
     static FormattedText Text(string s,double size,Brush brush,Visual v)=>new(s,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,new Typeface("Malgun Gothic"),size,brush,VisualTreeHelper.GetDpi(v).PixelsPerDip);
     sealed class Gauge(string label,Brush accent):FrameworkElement
     {
-        double? value;double limit=2.5;
+        static readonly Brush Rim=new SolidColorBrush(Color.FromRgb(99,120,143));
+        static readonly Brush FaceEdge=new SolidColorBrush(Color.FromRgb(15,24,36));
+        static readonly Brush Track=new SolidColorBrush(Color.FromRgb(63,82,103));
+        static readonly Brush Minor=new SolidColorBrush(Color.FromRgb(126,146,169));
+        static readonly Brush Major=new SolidColorBrush(Color.FromRgb(226,235,246));
+        double? value;double limit=2.5;bool mbps;
+        public void SetUnit(bool m){mbps=m;InvalidateVisual();}
         public void Reset(){value=null;limit=2.5;InvalidateVisual();}
         public void Set(double n){value=n;while(n>limit&&limit<1000)limit=limit==2.5?5:limit*2;InvalidateVisual();}
         protected override void OnRender(DrawingContext dc)
         {
-            double w=ActualWidth,h=ActualHeight;if(w<20||h<20)return;
-            void Center(string s,double size,Brush color,double y){var ft=Text(s,size,color,this);dc.DrawText(ft,new Point((w-ft.Width)/2,y));}
-            Center(label,15,Muted,4);
-            var r=Math.Max(10,Math.Min(w*.36,h*.34));var c=new Point(w/2,h*.50);
-            Point P(double a)=>new(c.X+r*Math.Cos(a*Math.PI/180),c.Y+r*Math.Sin(a*Math.PI/180));
+            double w=ActualWidth,h=ActualHeight;if(w<40||h<40)return;
+            double scale=Math.Min(w/250,h/284);
+            dc.PushTransform(new TranslateTransform((w-250*scale)/2,(h-284*scale)/2));
+            dc.PushTransform(new ScaleTransform(scale,scale));
+            void Center(string s,double size,Brush color,double y,bool bold=false)
+            {
+                var ft=new FormattedText(s,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,new Typeface(new FontFamily("Malgun Gothic"),FontStyles.Normal,bold?FontWeights.Bold:FontWeights.Normal,FontStretches.Normal),size,color,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                dc.DrawText(ft,new Point((250-ft.Width)/2,y));
+            }
+            var parts=label.Split('·',2);
+            Center(parts[0].Trim(),17,accent,0,true);
+            if(parts.Length>1)Center(parts[1].Trim(),11,Muted,21);
+            var c=new Point(125,156);
+            var face=new RadialGradientBrush(Color.FromRgb(39,58,76),Color.FromRgb(16,24,36));
+            dc.DrawEllipse(FaceEdge,new Pen(Rim,2),c,119,119);
+            dc.DrawEllipse(face,new Pen(Track,1.5),c,111,111);
+            Point P(double angle,double radius)=>new(c.X+radius*Math.Cos(angle*Math.PI/180),c.Y+radius*Math.Sin(angle*Math.PI/180));
             void Arc(double fraction,Brush color,double thick)
             {
-                if(fraction<=0)return;var g=new StreamGeometry();using(var ctx=g.Open()){ctx.BeginFigure(P(150),false,false);ctx.ArcTo(P(150+240*fraction),new Size(r,r),0,240*fraction>180,SweepDirection.Clockwise,true,false);}
-                var pen=new Pen(color,thick){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};dc.DrawGeometry(null,pen,g);
+                if(fraction<=0)return;var g=new StreamGeometry();
+                using(var ctx=g.Open()){ctx.BeginFigure(P(135,98),false,false);ctx.ArcTo(P(135+270*fraction,98),new Size(98,98),0,270*fraction>180,SweepDirection.Clockwise,true,false);}
+                dc.DrawGeometry(null,new Pen(color,thick){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round},g);
             }
-            Arc(1,Bg,12);Arc(Math.Clamp((value??0)/limit,0,1),accent,12);
-            for(int i=0;i<=10;i++){var a=(150+24*i)*Math.PI/180;dc.DrawLine(new Pen(Muted,1),new Point(c.X+(r-13)*Math.Cos(a),c.Y+(r-13)*Math.Sin(a)),new Point(c.X+(r-19)*Math.Cos(a),c.Y+(r-19)*Math.Sin(a)));}
-            Center(value?.ToString("F3")??"—",Math.Clamp(r*.42,20,38),Brushes.White,c.Y-25);
-            Center("Gbps",12,Muted,c.Y+17);
-            Center(value.HasValue?$"{value.Value*125:F1} MB/s":"— MB/s",15,accent,h-38);
-            Center($"범위 0–{limit:g} Gbps",11,Muted,h-18);
+            Arc(1,Track,13);Arc(Math.Clamp((value??0)/limit,0,1),accent,13);
+            for(int i=0;i<=25;i++)
+            {
+                double angle=135+i*10.8;bool major=i%5==0;
+                dc.DrawLine(new Pen(major?Major:Minor,major?2:1),P(angle,85),P(angle,major?73:79));
+                if(major)
+                {
+                    var pos=P(angle,62);var n=limit*i/25;
+                    var ft=Text(mbps?(n*1000).ToString("0"):n.ToString("0.#"),9,Major,this);
+                    dc.DrawText(ft,new Point(pos.X-ft.Width/2,pos.Y-ft.Height/2));
+                }
+            }
+            var readout=value.HasValue?RateText(value.Value,mbps):"—";
+            var size=mbps?(readout.Length>6?27:34):(readout.Length>6?30:40);
+            Center(readout,size,Brushes.White,135,true);
+            Center(Unit(mbps),15,accent,181,true);
+            Center(value.HasValue?$"{value.Value*125:F1} MB/s":"— MB/s",14,Major,209);
+            Center($"범위 0–{(mbps?limit*1000:limit):g} {Unit(mbps)}",10,Muted,247);
+            dc.Pop();dc.Pop();
         }
     }
     sealed class Plot:FrameworkElement
     {
         readonly List<Point> u=new(),d=new();
+        bool mbps;
+        public void SetUnit(bool m){mbps=m;InvalidateVisual();}
         public void Clear(){u.Clear();d.Clear();InvalidateVisual();}
         public void Add(bool upload,double sec,double rate){(upload?u:d).Add(new Point(sec,rate));InvalidateVisual();}
         protected override void OnRender(DrawingContext dc)
         {
             double w=ActualWidth,h=ActualHeight;if(w<70||h<70)return;
             var all=u.Concat(d).ToArray();double ymax=Math.Max(2.5,all.Select(p=>p.Y).DefaultIfEmpty(0).Max()*1.1),xmax=Math.Max(1,all.Select(p=>p.X).DefaultIfEmpty(1).Max());
-            double left=45,right=w-10,top=25,bottom=h-20;
-            dc.DrawText(Text("실시간 Gbps   ·   업로드 / 다운로드",13,Muted,this),new Point(4,1));
-            for(int i=0;i<=4;i++){double y=bottom-(bottom-top)*i/4;dc.DrawLine(new Pen(Bg,1),new Point(left,y),new Point(right,y));dc.DrawText(Text((ymax*i/4).ToString("F1"),10,Muted,this),new Point(4,y-6));}
+            double left=mbps?57:45,right=w-10,top=25,bottom=h-20;
+            dc.DrawText(Text($"실시간 {Unit(mbps)}   ·   업로드 / 다운로드",13,Muted,this),new Point(4,1));
+            for(int i=0;i<=4;i++){double y=bottom-(bottom-top)*i/4;dc.DrawLine(new Pen(new SolidColorBrush(Color.FromRgb(59,76,96)),1),new Point(left,y),new Point(right,y));dc.DrawText(Text(mbps?(ymax*i/4*1000).ToString("0"):(ymax*i/4).ToString("F1"),10,Muted,this),new Point(4,y-6));}
             foreach(var (pts,color) in new[]{(u,Blue),(d,Green)})
             {
                 Point Map(Point p)=>new(left+(right-left)*p.X/xmax,bottom-(bottom-top)*p.Y/ymax);
