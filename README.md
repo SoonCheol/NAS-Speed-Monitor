@@ -16,4 +16,7 @@
 - GitHub 자동 업데이트 기능은 기존과 같이 EXE를 SHA-256 검증 후 교체하고 재실행합니다. 기존 포터블 사용자는 Setup.exe를 한 번 설치하는 것을 권장합니다. 설정은 같은 사용자 폴더에서 공유됩니다.
 - iPerf3 바이너리는 앱과 함께 재배포하지 않고 [원본 Windows 배포처](https://github.com/ar51an/iperf3-win-builds/releases/tag/3.21)에서 직접 받습니다. [iPerf3 원본 소스 및 라이선스](https://github.com/esnet/iperf), [Cygwin](https://cygwin.com/).
 
-버전 0.1.6 · 실기 시험 전.
+## 버전 관리
+프로젝트 파일의 Version을 단일 기준으로 사용합니다. 타이틀바, 화면 상단, 업데이트 비교, 설치 파일 버전, GitHub 릴리스 태그는 이 값을 따릅니다.
+
+버전 0.1.7 · 실기 시험 전.

@@ -59,7 +59,7 @@ public sealed class MainWindow : Window
     readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
     public MainWindow()
     {
-        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
+        Title=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(20)};
@@ -67,7 +67,7 @@ public sealed class MainWindow : Window
         var header=new DockPanel{Margin=new Thickness(0,0,0,12)};
         var update=Button("업데이트 확인",async ()=>await CheckUpdate(true)); DockPanel.SetDock(update,Dock.Right);header.Children.Add(update);
         var myIp=Button("내 IP 확인",ShowLocalAddresses);DockPanel.SetDock(myIp,Dock.Right);header.Children.Add(myIp);
-        header.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=24,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
+        header.Children.Add(new TextBlock{Text=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}",FontSize=22,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
         top.Children.Add(header);
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});

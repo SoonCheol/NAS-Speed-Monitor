@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "0.1.6"
+#error AppVersion must be supplied from the project version
 #endif
 [Setup]
 AppId=NAS-Speed-Monitor-SoonCheol
