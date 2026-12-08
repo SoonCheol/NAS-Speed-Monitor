@@ -1,0 +1,237 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Microsoft.Win32;
+
+namespace NasSpeedMonitor;
+
+public static class Program
+{
+    [STAThread]
+    public static void Main() => new Application().Run(new MainWindow());
+}
+public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "");
+public sealed class MainWindow : Window
+{
+    static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(20,26,36));
+    static readonly Brush Panel = new SolidColorBrush(Color.FromRgb(30,40,54));
+    static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(167,182,200));
+    static readonly Brush Blue = new SolidColorBrush(Color.FromRgb(77,169,255));
+    static readonly Brush Green = new SolidColorBrush(Color.FromRgb(45,211,169));
+    static readonly string SettingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NAS-Speed-Monitor","settings.json");
+    readonly TextBox host = new(), port = new(), seconds = new(), engine = new();
+    readonly TextBlock status = new(){Text="NAS 주소와 측정 엔진을 설정하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap};
+    readonly TextBlock summary = new(){Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap};
+    readonly Gauge up = new("업로드  ·  PC → NAS",Blue), down = new("다운로드  ·  NAS → PC",Green);
+    readonly Plot plot = new();
+    readonly List<Button> starts = new();
+    readonly Button stop = new(){Content="중단",IsEnabled=false};
+    CancellationTokenSource? active;
+    readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
+    static readonly HttpClient http = new(){Timeout=TimeSpan.FromSeconds(6)};
+    public MainWindow()
+    {
+        Title="NAS Speed Monitor 0.1.0"; Width=790; Height=650; MinWidth=650; MinHeight=570;
+        Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
+        WindowStartupLocation=WindowStartupLocation.CenterScreen;
+        var root=new DockPanel{Margin=new Thickness(20)};
+        var top=new StackPanel(); DockPanel.SetDock(top,Dock.Top); root.Children.Add(top);
+        var header=new DockPanel{Margin=new Thickness(0,0,0,12)};
+        var update=Button("업데이트 확인",async ()=>await CheckUpdate(true)); DockPanel.SetDock(update,Dock.Right);header.Children.Add(update);
+        header.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=24,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
+        top.Children.Add(header);
+        var config=new Grid{Margin=new Thickness(0,0,0,6)};
+        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
+        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        Field(config,0,"NAS 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);top.Children.Add(config);
+        var engineRow=new DockPanel{Margin=new Thickness(0,0,0,10)};
+        var browse=Button("찾기",()=>{var d=new OpenFileDialog{Filter="iPerf3 실행 파일|iperf3.exe|실행 파일|*.exe"};if(d.ShowDialog()==true)engine.Text=d.FileName;});
+        DockPanel.SetDock(browse,Dock.Right);engineRow.Children.Add(browse);
+        var get=Button("iPerf3 받기",()=>Open("https://github.com/ar51an/iperf3-win-builds/releases"));DockPanel.SetDock(get,Dock.Right);engineRow.Children.Add(get);
+        engine.ToolTip="iperf3.exe 경로 (비어 있으면 프로그램 폴더 또는 PATH 검색)";StyleInput(engine);engineRow.Children.Add(engine);top.Children.Add(engineRow);
+        var bottom=new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
+        bottom.Children.Add(summary);bottom.Children.Add(status);
+        var buttons=new UniformGridCompat(5);bottom.Children.Add(buttons);
+        foreach(var item in new[]{("업로드","up"),("다운로드","down"),("전체 측정","both"),("동시 측정","bidir")})
+        {
+            var mode=item.Item2;var b=Button(item.Item1,async ()=>await Run(mode));starts.Add(b);buttons.Children.Add(b);
+        }
+        StyleButton(stop);stop.Click+=(_,_)=>active?.Cancel();buttons.Children.Add(stop);
+        var content=new Grid();content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(3,GridUnitType.Star)});content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(2,GridUnitType.Star)});
+        var gauges=new Grid();gauges.ColumnDefinitions.Add(new ColumnDefinition());gauges.ColumnDefinitions.Add(new ColumnDefinition());
+        gauges.Children.Add(Wrap(up));var db=Wrap(down);Grid.SetColumn(db,1);gauges.Children.Add(db);content.Children.Add(gauges);
+        var graph=Wrap(plot);Grid.SetRow(graph,1);content.Children.Add(graph);root.Children.Add(content);Content=root;
+        try{var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath))??new();host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;engine.Text=s.Engine;}
+        catch{port.Text="5201";seconds.Text="10";}
+        Closing+=(_,_)=>{active?.Cancel();Save();};
+        Loaded+=async (_,_)=>await CheckUpdate(false);
+    }
+    static Border Wrap(UIElement child)=>new(){Background=Panel,CornerRadius=new CornerRadius(10),Margin=new Thickness(3),Padding=new Thickness(8),Child=child};
+    static void StyleInput(TextBox t){t.Padding=new Thickness(7,5,7,5);t.Background=Panel;t.Foreground=Brushes.White;t.BorderBrush=Muted;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
+    static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Muted});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
+    static void StyleButton(Button b){b.Margin=new Thickness(3,6,3,3);b.Padding=new Thickness(9,7,9,7);b.Background=Panel;b.Foreground=Brushes.White;b.BorderBrush=Muted;}
+    static Button Button(string text,Action action){var b=new Button{Content=text};StyleButton(b);b.Click+=(_,_)=>action();return b;}
+    void Save(){try{Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text)));}catch{}}
+    static void Open(string url)=>Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
+    async Task CheckUpdate(bool manual)
+    {
+        try
+        {
+            using var req=new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/SoonCheol/NAS-Speed-Monitor/releases/latest");
+            req.Headers.UserAgent.ParseAdd("NAS-Speed-Monitor/0.1.0");
+            using var res=await http.SendAsync(req);
+            if(!res.IsSuccessStatusCode){if(manual)MessageBox.Show("릴리스 정보를 가져오지 못했습니다.");return;}
+            using var doc=JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var tag=doc.RootElement.GetProperty("tag_name").GetString()?.TrimStart('v');
+            if(Version.TryParse(tag,out var latest)&&latest>new Version(0,1,0))
+            {
+                if(MessageBox.Show($"새 버전 {latest}이 있습니다. 다운로드 페이지를 열까요?","업데이트",MessageBoxButton.YesNo)==MessageBoxResult.Yes)
+                    Open("https://github.com/SoonCheol/NAS-Speed-Monitor/releases/latest");
+            }
+            else if(manual)MessageBox.Show("현재 버전이 최신입니다.");
+        }catch(Exception ex){if(manual)MessageBox.Show("업데이트 확인 실패: "+ex.Message);}
+    }
+    string ResolveEngine()
+    {
+        if(!string.IsNullOrWhiteSpace(engine.Text))
+        {
+            var path=System.IO.Path.GetFullPath(engine.Text.Trim());
+            if(!File.Exists(path))throw new FileNotFoundException("지정한 iPerf3 파일을 찾을 수 없습니다.",path);
+            return path;
+        }
+        var local=System.IO.Path.Combine(AppContext.BaseDirectory,"iperf3.exe");if(File.Exists(local))return local;
+        foreach(var dir in (Environment.GetEnvironmentVariable("PATH")??"").Split(';',StringSplitOptions.RemoveEmptyEntries))
+        {
+            try{var p=System.IO.Path.Combine(dir.Trim().Trim('"'),"iperf3.exe");if(File.Exists(p))return System.IO.Path.GetFullPath(p);}catch{}
+        }
+        throw new FileNotFoundException("iPerf3를 설치하거나 iperf3.exe 경로를 지정하세요.");
+    }
+    async Task Run(string mode)
+    {
+        if(active!=null)return;
+        var h=host.Text.Trim();
+        if(h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535||!int.TryParse(seconds.Text,out int t)||t<1||t>300)
+        {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}
+        string exe;try{exe=ResolveEngine();}catch(Exception ex){status.Text=ex.Message;return;}
+        Save();using var cts=new CancellationTokenSource();active=cts;
+        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=false;
+        upSamples.Clear();downSamples.Clear();up.Reset();down.Reset();plot.Clear();summary.Text="";
+        try
+        {
+            foreach(var phase in mode=="both"?new[]{"up","down"}:new[]{mode})
+            {
+                status.Text=phase=="up"?"업로드 측정 중…":phase=="down"?"다운로드 측정 중…":"양방향 동시 측정 중…";
+                await Measure(exe,h,p,t,phase,cts.Token);
+            }
+            summary.Text=string.Join("   |   ",new[]{Result("업로드",upSamples),Result("다운로드",downSamples)}.Where(s=>s.Length>0));
+            status.Text="측정 완료 · 계기판은 구간 가중 평균";
+        }
+        catch(OperationCanceledException){status.Text="측정 중단 또는 시간 초과 · 부분 결과"; }
+        catch(Exception ex){status.Text="측정 실패: "+ex.Message;}
+        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=engine.IsEnabled=true;}
+    }
+    static double Average(List<(double Time,double Rate)> s)=>s.Sum(x=>x.Time*x.Rate)/s.Sum(x=>x.Time);
+    static string Result(string name,List<(double Time,double Rate)> s)=>s.Count==0?"":$"{name} 평균 {Average(s):F3} Gbps";
+    async Task Measure(string exe,string h,int p,int t,string mode,CancellationToken token)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(t+20));var ct=deadline.Token;
+        var psi=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!};
+        foreach(var arg in new[]{"-c",h,"-p",p.ToString(CultureInfo.InvariantCulture),"-t",t.ToString(CultureInfo.InvariantCulture),"-i","1","--forceflush","--json-stream"})psi.ArgumentList.Add(arg);
+        if(mode=="down")psi.ArgumentList.Add("-R");if(mode=="bidir")psi.ArgumentList.Add("--bidir");
+        using var proc=Process.Start(psi)??throw new InvalidOperationException("iPerf3 실행 실패");
+        using var registration=ct.Register(()=>{try{if(!proc.HasExited)proc.Kill(true);}catch{}});
+        var errors=proc.StandardError.ReadToEndAsync();string? line;string? error=null;int intervals=0;
+        try
+        {
+            while((line=await proc.StandardOutput.ReadLineAsync(ct))!=null)
+            {
+                ct.ThrowIfCancellationRequested();
+                if(string.IsNullOrWhiteSpace(line))continue;
+                using var json=JsonDocument.Parse(line);var root=json.RootElement;
+                if(!root.TryGetProperty("event",out var ev)||!root.TryGetProperty("data",out var data))continue;
+                var kind=ev.GetString();
+                if(kind=="error"){error=data.ToString();continue;}
+                if(kind!="interval")continue;
+                if(!data.TryGetProperty("sum",out var sum))continue;
+                if(mode=="bidir")
+                {
+                    if(!data.TryGetProperty("sum_bidir_reverse",out var reverse))throw new InvalidOperationException("양방향 출력 형식이 지원되지 않습니다.");
+                    AddSample(sum,true);AddSample(reverse,false);
+                }
+                else AddSample(sum,mode=="up");
+                intervals++;
+            }
+            await proc.WaitForExitAsync(ct);var stderr=await errors;ct.ThrowIfCancellationRequested();
+            if(proc.ExitCode!=0||error!=null||intervals==0)throw new InvalidOperationException(error??(string.IsNullOrWhiteSpace(stderr)?"측정 결과 없음. iPerf3 3.17 이상 및 서버 연결을 확인하세요.":stderr.Trim()));
+            if(mode!="down"&&upSamples.Count>0)up.Set(Average(upSamples));
+            if(mode!="up"&&downSamples.Count>0)down.Set(Average(downSamples));
+        }
+        finally{try{if(!proc.HasExited)proc.Kill(true);}catch{}}
+    }
+    void AddSample(JsonElement sum,bool upload)
+    {
+        if(sum.TryGetProperty("omitted",out var omitted)&&omitted.ValueKind==JsonValueKind.True)return;
+        double rate=sum.GetProperty("bits_per_second").GetDouble()/1e9;
+        double duration=sum.GetProperty("seconds").GetDouble();
+        if(!double.IsFinite(rate)||rate<0||!double.IsFinite(duration)||duration<=0)return;
+        var list=upload?upSamples:downSamples;list.Add((duration,rate));
+        (upload?up:down).Set(rate);
+        plot.Add(upload,list.Sum(x=>x.Time),rate);
+    }
+    sealed class UniformGridCompat : System.Windows.Controls.Primitives.UniformGrid {public UniformGridCompat(int columns){Columns=columns;Rows=1;}}
+    static FormattedText Text(string s,double size,Brush brush,Visual v)=>new(s,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,new Typeface("Malgun Gothic"),size,brush,VisualTreeHelper.GetDpi(v).PixelsPerDip);
+    sealed class Gauge(string label,Brush accent):FrameworkElement
+    {
+        double? value;double limit=2.5;
+        public void Reset(){value=null;limit=2.5;InvalidateVisual();}
+        public void Set(double n){value=n;while(n>limit&&limit<1000)limit=limit==2.5?5:limit*2;InvalidateVisual();}
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w=ActualWidth,h=ActualHeight;if(w<20||h<20)return;
+            void Center(string s,double size,Brush color,double y){var ft=Text(s,size,color,this);dc.DrawText(ft,new Point((w-ft.Width)/2,y));}
+            Center(label,15,Muted,4);
+            var r=Math.Max(10,Math.Min(w*.36,h*.34));var c=new Point(w/2,h*.50);
+            Point P(double a)=>new(c.X+r*Math.Cos(a*Math.PI/180),c.Y+r*Math.Sin(a*Math.PI/180));
+            void Arc(double fraction,Brush color,double thick)
+            {
+                if(fraction<=0)return;var g=new StreamGeometry();using(var ctx=g.Open()){ctx.BeginFigure(P(150),false,false);ctx.ArcTo(P(150+240*fraction),new Size(r,r),0,240*fraction>180,SweepDirection.Clockwise,true,false);}
+                var pen=new Pen(color,thick){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};dc.DrawGeometry(null,pen,g);
+            }
+            Arc(1,Bg,12);Arc(Math.Clamp((value??0)/limit,0,1),accent,12);
+            for(int i=0;i<=10;i++){var a=(150+24*i)*Math.PI/180;dc.DrawLine(new Pen(Muted,1),new Point(c.X+(r-13)*Math.Cos(a),c.Y+(r-13)*Math.Sin(a)),new Point(c.X+(r-19)*Math.Cos(a),c.Y+(r-19)*Math.Sin(a)));}
+            Center(value?.ToString("F3")??"—",Math.Clamp(r*.42,20,38),Brushes.White,c.Y-25);
+            Center("Gbps",12,Muted,c.Y+17);
+            Center(value.HasValue?$"{value.Value*125:F1} MB/s":"— MB/s",15,accent,h-38);
+            Center($"범위 0–{limit:g} Gbps",11,Muted,h-18);
+        }
+    }
+    sealed class Plot:FrameworkElement
+    {
+        readonly List<Point> u=new(),d=new();
+        public void Clear(){u.Clear();d.Clear();InvalidateVisual();}
+        public void Add(bool upload,double sec,double rate){(upload?u:d).Add(new Point(sec,rate));InvalidateVisual();}
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w=ActualWidth,h=ActualHeight;if(w<70||h<70)return;
+            var all=u.Concat(d).ToArray();double ymax=Math.Max(2.5,all.Select(p=>p.Y).DefaultIfEmpty(0).Max()*1.1),xmax=Math.Max(1,all.Select(p=>p.X).DefaultIfEmpty(1).Max());
+            double left=45,right=w-10,top=25,bottom=h-20;
+            dc.DrawText(Text("실시간 Gbps   ·   업로드 / 다운로드",13,Muted,this),new Point(4,1));
+            for(int i=0;i<=4;i++){double y=bottom-(bottom-top)*i/4;dc.DrawLine(new Pen(Bg,1),new Point(left,y),new Point(right,y));dc.DrawText(Text((ymax*i/4).ToString("F1"),10,Muted,this),new Point(4,y-6));}
+            foreach(var (pts,color) in new[]{(u,Blue),(d,Green)})
+            {
+                Point Map(Point p)=>new(left+(right-left)*p.X/xmax,bottom-(bottom-top)*p.Y/ymax);
+                var pen=new Pen(color,2);
+                for(int i=0;i<pts.Count;i++){var pos=Map(pts[i]);dc.DrawEllipse(color,null,pos,2,2);if(i>0)dc.DrawLine(pen,Map(pts[i-1]),pos);}
+            }
+            dc.DrawText(Text("0초",10,Muted,this),new Point(left,bottom+3));dc.DrawText(Text($"{xmax:F0}초",10,Muted,this),new Point(Math.Max(left,right-36),bottom+3));
+        }
+    }
+}
