@@ -91,7 +91,7 @@ public sealed class MainWindow : Window
         {
             var mode=item.Item2;var b=Button(item.Item1,async ()=>await Run(mode));starts.Add(b);buttons.Children.Add(b);
         }
-        StyleButton(stop);stop.Click+=(_,_)=>active?.Cancel();buttons.Children.Add(stop);
+        StyleButton(stop,true);stop.Click+=(_,_)=>active?.Cancel();buttons.Children.Add(stop);
         var content=new Grid();content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(3,GridUnitType.Star)});content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(2,GridUnitType.Star)});
         var gauges=new Grid();gauges.ColumnDefinitions.Add(new ColumnDefinition());gauges.ColumnDefinitions.Add(new ColumnDefinition());
         gauges.Children.Add(Wrap(up));var db=Wrap(down);Grid.SetColumn(db,1);gauges.Children.Add(db);content.Children.Add(gauges);
@@ -155,7 +155,47 @@ public sealed class MainWindow : Window
     static Border Wrap(UIElement child)=>new(){Background=Panel,CornerRadius=new CornerRadius(10),Margin=new Thickness(3),Padding=new Thickness(8),Child=child};
     static void StyleInput(TextBox t){t.Padding=new Thickness(7,5,7,5);t.Background=Panel;t.Foreground=Brushes.White;t.BorderBrush=Muted;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
     static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Muted});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
-    static void StyleButton(Button b){b.Margin=new Thickness(3,6,3,3);b.Padding=new Thickness(9,7,9,7);b.Background=Panel;b.Foreground=Brushes.White;b.BorderBrush=Muted;}
+    static void StyleButton(Button b,bool danger=false)
+    {
+        static Brush ColorBrush(byte r,byte g,byte b)=>new SolidColorBrush(Color.FromRgb(r,g,b));
+        var style=new Style(typeof(Button));
+        style.Setters.Add(new Setter(BackgroundProperty,danger?ColorBrush(145,49,55):Panel));
+        style.Setters.Add(new Setter(ForegroundProperty,Brushes.White));
+        style.Setters.Add(new Setter(BorderBrushProperty,danger?ColorBrush(205,101,105):Muted));
+        style.Setters.Add(new Setter(BorderThicknessProperty,new Thickness(1)));
+        style.Setters.Add(new Setter(PaddingProperty,new Thickness(9,7,9,7)));
+        style.Setters.Add(new Setter(HorizontalContentAlignmentProperty,HorizontalAlignment.Center));
+        style.Setters.Add(new Setter(VerticalContentAlignmentProperty,VerticalAlignment.Center));
+        var border=new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(BackgroundProperty));
+        border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(BorderBrushProperty));
+        border.SetValue(Border.BorderThicknessProperty,new TemplateBindingExtension(BorderThicknessProperty));
+        border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));
+        border.SetValue(Border.PaddingProperty,new TemplateBindingExtension(PaddingProperty));
+        var presenter=new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(ContentPresenter.ContentProperty,new TemplateBindingExtension(ContentControl.ContentProperty));
+        presenter.SetValue(ContentPresenter.ContentTemplateProperty,new TemplateBindingExtension(ContentControl.ContentTemplateProperty));
+        presenter.SetValue(HorizontalAlignmentProperty,new TemplateBindingExtension(HorizontalContentAlignmentProperty));
+        presenter.SetValue(VerticalAlignmentProperty,new TemplateBindingExtension(VerticalContentAlignmentProperty));
+        presenter.SetValue(System.Windows.Documents.TextElement.ForegroundProperty,new TemplateBindingExtension(ForegroundProperty));
+        presenter.SetValue(ContentPresenter.RecognizesAccessKeyProperty,true);
+        border.AppendChild(presenter);
+        style.Setters.Add(new Setter(TemplateProperty,new ControlTemplate(typeof(Button)){VisualTree=border}));
+        void State(DependencyProperty property,Brush background,Brush foreground,Brush outline)
+        {
+            var trigger=new Trigger{Property=property,Value=property!=IsEnabledProperty};
+            trigger.Setters.Add(new Setter(BackgroundProperty,background));
+            trigger.Setters.Add(new Setter(ForegroundProperty,foreground));
+            trigger.Setters.Add(new Setter(BorderBrushProperty,outline));
+            style.Triggers.Add(trigger);
+        }
+        State(IsMouseOverProperty,danger?ColorBrush(177,65,70):ColorBrush(48,68,89),Brushes.White,Blue);
+        State(System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty,danger?ColorBrush(113,37,42):ColorBrush(35,52,72),Brushes.White,Blue);
+        var focus=new Trigger{Property=IsKeyboardFocusedProperty,Value=true};
+        focus.Setters.Add(new Setter(BorderBrushProperty,Blue));style.Triggers.Add(focus);
+        State(IsEnabledProperty,ColorBrush(39,44,53),ColorBrush(137,146,160),ColorBrush(65,73,84));
+        b.Margin=new Thickness(3,6,3,3);b.Style=style;
+    }
     static Button Button(string text,Action action){var b=new Button{Content=text};StyleButton(b);b.Click+=(_,_)=>action();return b;}
     bool Save()
     {
