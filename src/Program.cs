@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -54,6 +57,7 @@ public sealed class MainWindow : Window
         var top=new StackPanel(); DockPanel.SetDock(top,Dock.Top); root.Children.Add(top);
         var header=new DockPanel{Margin=new Thickness(0,0,0,12)};
         var update=Button("업데이트 확인",async ()=>await CheckUpdate(true)); DockPanel.SetDock(update,Dock.Right);header.Children.Add(update);
+        var myIp=Button("내 IP 확인",ShowLocalAddresses);DockPanel.SetDock(myIp,Dock.Right);header.Children.Add(myIp);
         header.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=24,FontWeight=FontWeights.Bold,VerticalAlignment=VerticalAlignment.Center});
         top.Children.Add(header);
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
@@ -108,6 +112,45 @@ public sealed class MainWindow : Window
         catch{port.Text="5201";seconds.Text="10";RefreshProfiles(null);}
         Closing+=(_,_)=>{active?.Cancel();Save();};
         Loaded+=async (_,_)=>await CheckUpdate(false);
+    }
+    sealed record LocalAddress(string Adapter,string Address,string Family);
+    void ShowLocalAddresses()
+    {
+        try
+        {
+            var rows=new List<LocalAddress>();
+            foreach(var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if(nic.OperationalStatus!=OperationalStatus.Up||nic.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue;
+                foreach(var ip in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if(IPAddress.IsLoopback(ip.Address))continue;
+                    var family=ip.Address.AddressFamily;
+                    if(family!=AddressFamily.InterNetwork&&family!=AddressFamily.InterNetworkV6)continue;
+                    rows.Add(new LocalAddress(nic.Name,ip.Address.ToString(),family==AddressFamily.InterNetwork?"IPv4":"IPv6"));
+                }
+            }
+            rows=rows.OrderBy(x=>x.Family).ThenBy(x=>x.Adapter).ThenBy(x=>x.Address).ToList();
+            var dialog=new Window{Owner=this,Title="현재 컴퓨터 IP",Width=560,Height=360,MinWidth=400,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var root=new DockPanel{Margin=new Thickness(16)};
+            var heading=new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n활성 네트워크 어댑터의 로컬 IP 주소",Foreground=Muted,Margin=new Thickness(0,0,0,10),TextWrapping=TextWrapping.Wrap};
+            DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
+            var bottom=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+            DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
+            var list=new ListView{ItemsSource=rows,Background=Panel,Foreground=Brushes.White,BorderBrush=Muted};
+            var view=new GridView();
+            view.Columns.Add(new GridViewColumn{Header="어댑터",Width=140,DisplayMemberBinding=new System.Windows.Data.Binding("Adapter")});
+            view.Columns.Add(new GridViewColumn{Header="종류",Width=62,DisplayMemberBinding=new System.Windows.Data.Binding("Family")});
+            view.Columns.Add(new GridViewColumn{Header="IP 주소",Width=290,DisplayMemberBinding=new System.Windows.Data.Binding("Address")});
+            list.View=view;
+            var copy=Button("IP 복사",()=>{if(list.SelectedItem is LocalAddress item){try{Clipboard.SetText(item.Address);}catch(Exception ex){MessageBox.Show(dialog,"복사 실패: "+ex.Message);}}});
+            copy.IsEnabled=false;list.SelectionChanged+=(_,_)=>copy.IsEnabled=list.SelectedItem is LocalAddress;
+            bottom.Children.Add(copy);bottom.Children.Add(Button("닫기",dialog.Close));
+            if(rows.Count==0)root.Children.Add(new TextBlock{Text="활성 IP 주소가 없습니다.",Foreground=Muted});
+            else{root.Children.Add(list);list.SelectedIndex=0;}
+            dialog.Content=root;dialog.ShowDialog();
+        }
+        catch(Exception ex){MessageBox.Show(this,"IP 확인 실패: "+ex.Message);}
     }
     static Border Wrap(UIElement child)=>new(){Background=Panel,CornerRadius=new CornerRadius(10),Margin=new Thickness(3),Padding=new Thickness(8),Child=child};
     static void StyleInput(TextBox t){t.Padding=new Thickness(7,5,7,5);t.Background=Panel;t.Foreground=Brushes.White;t.BorderBrush=Muted;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
