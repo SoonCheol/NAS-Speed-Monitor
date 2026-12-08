@@ -15,7 +15,12 @@ namespace NasSpeedMonitor;
 public static class Program
 {
     [STAThread]
-    public static void Main() => new Application().Run(new MainWindow());
+    public static void Main(string[] args)
+    {
+        if(args.Length==4 && args[0]=="--apply-update"){SelfUpdate.Apply(args);return;}
+        if(args.Length==3 && args[0]=="--finish-update")SelfUpdate.CleanupLater(args[1],args[2]);
+        new Application().Run(new MainWindow());
+    }
 }
 public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "");
 public sealed class MainWindow : Window
@@ -35,10 +40,9 @@ public sealed class MainWindow : Window
     readonly Button stop = new(){Content="중단",IsEnabled=false};
     CancellationTokenSource? active;
     readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
-    static readonly HttpClient http = new(){Timeout=TimeSpan.FromSeconds(6)};
     public MainWindow()
     {
-        Title="NAS Speed Monitor 0.1.0"; Width=790; Height=650; MinWidth=650; MinHeight=570;
+        Title=$"NAS Speed Monitor {SelfUpdate.Current.ToString(3)}"; Width=790; Height=650; MinWidth=650; MinHeight=570;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(20)};
@@ -81,23 +85,24 @@ public sealed class MainWindow : Window
     static Button Button(string text,Action action){var b=new Button{Content=text};StyleButton(b);b.Click+=(_,_)=>action();return b;}
     void Save(){try{Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,engine.Text)));}catch{}}
     static void Open(string url)=>Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
+    bool updating;
     async Task CheckUpdate(bool manual)
     {
+        if(updating||active!=null){if(manual)MessageBox.Show("측정 또는 업데이트 중입니다.");return;}
+        updating=true;
+        foreach(var b in starts)b.IsEnabled=false;
         try
         {
-            using var req=new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/SoonCheol/NAS-Speed-Monitor/releases/latest");
-            req.Headers.UserAgent.ParseAdd("NAS-Speed-Monitor/0.1.0");
-            using var res=await http.SendAsync(req);
-            if(!res.IsSuccessStatusCode){if(manual)MessageBox.Show("릴리스 정보를 가져오지 못했습니다.");return;}
-            using var doc=JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            var tag=doc.RootElement.GetProperty("tag_name").GetString()?.TrimStart('v');
-            if(Version.TryParse(tag,out var latest)&&latest>new Version(0,1,0))
-            {
-                if(MessageBox.Show($"새 버전 {latest}이 있습니다. 다운로드 페이지를 열까요?","업데이트",MessageBoxButton.YesNo)==MessageBoxResult.Yes)
-                    Open("https://github.com/SoonCheol/NAS-Speed-Monitor/releases/latest");
-            }
-            else if(manual)MessageBox.Show("현재 버전이 최신입니다.");
-        }catch(Exception ex){if(manual)MessageBox.Show("업데이트 확인 실패: "+ex.Message);}
+            var release=await SelfUpdate.Find();
+            if(release==null){if(manual)MessageBox.Show("현재 버전이 최신입니다.");return;}
+            if(MessageBox.Show(this,$"새 버전 {release.Version}을 설치하고 자동으로 다시 실행할까요?","자동 업데이트",MessageBoxButton.YesNo,MessageBoxImage.Information)!=MessageBoxResult.Yes)return;
+            status.Text="새 버전 다운로드 및 확인 중…";
+            Save();
+            await SelfUpdate.DownloadAndStart(release);
+            Application.Current.Shutdown();
+        }
+        catch(Exception ex){status.Text="업데이트 실패: "+ex.Message;if(manual)MessageBox.Show(status.Text);}
+        finally{updating=false;foreach(var b in starts)b.IsEnabled=true;}
     }
     string ResolveEngine()
     {
@@ -116,7 +121,7 @@ public sealed class MainWindow : Window
     }
     async Task Run(string mode)
     {
-        if(active!=null)return;
+        if(active!=null||updating)return;
         var h=host.Text.Trim();
         if(h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535||!int.TryParse(seconds.Text,out int t)||t<1||t>300)
         {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}

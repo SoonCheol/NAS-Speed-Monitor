@@ -17,10 +17,15 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish single executable
         run: dotnet publish src/NasSpeedMonitor.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+      - name: Generate SHA-256
+        shell: pwsh
+        run: (Get-FileHash publish/NAS-Speed-Monitor.exe -Algorithm SHA256).Hash | Set-Content publish/NAS-Speed-Monitor.exe.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: NAS-Speed-Monitor-win-x64
-          path: publish/NAS-Speed-Monitor.exe
+          path: |
+            publish/NAS-Speed-Monitor.exe
+            publish/NAS-Speed-Monitor.exe.sha256
           if-no-files-found: error
       - name: Publish release
         env:
@@ -30,7 +35,7 @@ jobs:
           $tag = 'v' + ([xml](Get-Content src/NasSpeedMonitor.csproj -Raw)).Project.PropertyGroup.Version
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag publish/NAS-Speed-Monitor.exe --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "NAS Speed Monitor $tag" --notes "Windows x64. iPerf3 3.17+ must be installed separately. NAS physical testing pending."
+            gh release create $tag publish/NAS-Speed-Monitor.exe publish/NAS-Speed-Monitor.exe.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "NAS Speed Monitor $tag" --notes "Windows x64. iPerf3 3.17+ must be installed separately. NAS physical testing pending."
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host "Version already published. Increment the version for a new release."
