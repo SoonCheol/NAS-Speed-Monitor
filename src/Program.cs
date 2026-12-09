@@ -178,7 +178,14 @@ public sealed class MainWindow : Window
             b.Click+=(_,_)=>action();buttons.Children.Add(b);return b;
         }
         Caption("M12,3 L14,3 15,6 18,7 21,6 22,9 20,12 21,15 22,16 20,19 17,18 14,20 14,22 10,22 9,19 6,18 3,19 1,16 4,13 3,10 1,8 3,5 6,6 9,5 10,3 Z M12,9 A3,3 0 1 0 12,15 A3,3 0 1 0 12,9","옵션",ShowOptions);
-        Caption("M20,10 A8,8 0 1 0 18,18 M20,4 L20,10 14,10","업데이트 확인",async ()=>await CheckUpdate(true));
+        var updateContent=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+        var downloadGlyph=Glyph("M12,3 L12,15 M7,10 L12,15 17,10 M4,16 L4,21 20,21 20,16");
+        downloadGlyph.Width=15;downloadGlyph.Height=15;downloadGlyph.Margin=new Thickness(0,0,5,0);
+        updateContent.Children.Add(downloadGlyph);
+        updateContent.Children.Add(new TextBlock{Text="업데이트",FontSize=12,VerticalAlignment=VerticalAlignment.Center});
+        var update=Caption("M12,3 L12,15 M7,10 L12,15 17,10 M4,16 L4,21 20,21 20,16","업데이트 확인",async ()=>await CheckUpdate(true));
+        update.Content=updateContent;update.Width=86;update.Padding=new Thickness(5,0,5,0);
+        buttons.Children.Remove(update);buttons.Children.Insert(0,update);
         Button? pin=null;
         pin=Caption(pinGeometry,"항상 위",()=>{
             Topmost=!Topmost;
