@@ -6,6 +6,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NAS-Speed-Monitor</AssemblyName>
-    <Version>0.1.10</Version>
+    <Version>0.1.11</Version>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+  <Target Name="GenerateAppIcon" BeforeTargets="PrepareForBuild" Inputs="Assets\Generate-AppIcon.ps1" Outputs="Assets\app.ico">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\Assets\Generate-AppIcon.ps1&quot;" />
+  </Target>
 </Project>

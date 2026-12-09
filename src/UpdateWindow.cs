@@ -17,15 +17,17 @@ internal sealed class UpdateWindow : Window
     UpdateWindow(string title)
     {
         Title=title;Width=480;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
-        Background=Paint("#25252d");Foreground=Paint("#f0edf5");FontFamily=new FontFamily("Malgun Gothic");FontSize=14;
+        AppTheme.ConfigureDialog(this);
         var content=new StackPanel{Margin=new Thickness(22)};
         content.Children.Add(heading);content.Children.Add(description);content.Children.Add(state);content.Children.Add(progress);content.Children.Add(amount);content.Children.Add(buttons);
-        Content=content;
+        AppTheme.SetDialogContent(this,title,content);
         Closing+=(_,e)=>{if(busy)e.Cancel=true;};
     }
     Button AddButton(string text,Action action)
     {
         var b=new Button{Content=text,MinWidth=88,Padding=new Thickness(12,6,12,6),Margin=new Thickness(8,0,0,0),Background=Paint("#4d455a"),Foreground=Brushes.White,BorderBrush=Paint("#776587")};
+        b.ClearValue(BackgroundProperty);b.ClearValue(ForegroundProperty);b.ClearValue(BorderBrushProperty);
+        MainWindow.StyleButton(b);b.Margin=new Thickness(8,0,0,0);
         b.Click+=(_,_)=>action();buttons.Children.Add(b);return b;
     }
     void Report(string stage,long bytes,long? total)

@@ -83,6 +83,7 @@ public sealed class MainWindow : Window
     {
         Title=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
+        Icon=AppTheme.AppIcon;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.CanResize;
         WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(12),UseAeroCaptionButtons=false});
@@ -189,7 +190,7 @@ public sealed class MainWindow : Window
         StateChanged+=(_,_)=>max.Content=Glyph(WindowState==WindowState.Maximized?restoreGeometry:maxGeometry);
         Caption("M6,6 L18,18 M18,6 L6,18","닫기",()=>SystemCommands.CloseWindow(this),true);
         var identity=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(11,0,0,0)};
-        var mark=new Border{Width=19,Height=19,CornerRadius=new CornerRadius(4),Background=Paint("#59406e"),Margin=new Thickness(0,0,8,0),Child=Glyph("M4,10 L20,10 M16,6 L20,10 16,14 M20,17 L4,17 M8,13 L4,17 8,21")};
+        var mark=new Image{Source=AppTheme.AppIcon,Width=19,Height=19,Margin=new Thickness(0,0,8,0)};
         identity.Children.Add(mark);
         identity.Children.Add(new TextBlock{Text="NAS Speed Monitor",FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Paint("#f0edf5"),VerticalAlignment=VerticalAlignment.Center});
         identity.Children.Add(new TextBlock{Text="v"+SelfUpdate.Current.ToString(3),FontSize=11,Foreground=Paint("#c7b9d5"),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Center});
@@ -271,31 +272,39 @@ public sealed class MainWindow : Window
                 }
             }
             rows=rows.OrderBy(x=>x.Family).ThenBy(x=>x.Adapter).ThenBy(x=>x.Address).ToList();
-            var dialog=new Window{Owner=owner??this,Title="현재 컴퓨터 IP",Width=560,Height=360,MinWidth=400,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var dialog=OptionDialog("현재 컴퓨터 IP",owner??this,590,390);
             var root=new DockPanel{Margin=new Thickness(16)};
             var heading=new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n활성 네트워크 어댑터의 로컬 IP 주소",Foreground=Muted,Margin=new Thickness(0,0,0,10),TextWrapping=TextWrapping.Wrap};
             DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
             var bottom=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
             DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
-            var list=new ListView{ItemsSource=rows,Background=Panel,Foreground=Brushes.White,BorderBrush=Muted};
-            var view=new GridView();
-            view.Columns.Add(new GridViewColumn{Header="어댑터",Width=140,DisplayMemberBinding=new System.Windows.Data.Binding("Adapter")});
-            view.Columns.Add(new GridViewColumn{Header="종류",Width=62,DisplayMemberBinding=new System.Windows.Data.Binding("Family")});
-            view.Columns.Add(new GridViewColumn{Header="IP 주소",Width=290,DisplayMemberBinding=new System.Windows.Data.Binding("Address")});
-            list.View=view;
-            var copy=Button("IP 복사",()=>{if(list.SelectedItem is LocalAddress item){try{Clipboard.SetText(item.Address);}catch(Exception ex){MessageBox.Show(dialog,"복사 실패: "+ex.Message);}}});
-            copy.IsEnabled=false;list.SelectionChanged+=(_,_)=>copy.IsEnabled=list.SelectedItem is LocalAddress;
-            bottom.Children.Add(copy);bottom.Children.Add(Button("닫기",dialog.Close));
-            if(rows.Count==0)root.Children.Add(new TextBlock{Text="활성 IP 주소가 없습니다.",Foreground=Muted});
-            else{root.Children.Add(list);list.SelectedIndex=0;}
-            dialog.Content=root;dialog.ShowDialog();
+            var cards=new StackPanel();
+            foreach(var item in rows)
+            {
+                var line=new DockPanel{LastChildFill=true};
+                var copy=Button("복사",()=>{
+                    try{Clipboard.SetText(item.Address);heading.Text=$"컴퓨터 이름: {Environment.MachineName}\n{item.Address} 복사 완료";}
+                    catch(Exception ex){heading.Text="복사 실패: "+ex.Message;}
+                });
+                DockPanel.SetDock(copy,Dock.Right);line.Children.Add(copy);
+                var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,3,6,3)};
+                identity.Children.Add(new TextBlock{Text=$"{item.Adapter}  ·  {item.Family}",Foreground=Muted,FontSize=12,TextWrapping=TextWrapping.Wrap});
+                identity.Children.Add(new TextBlock{Text=item.Address,Foreground=Brushes.White,FontSize=16,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
+                line.Children.Add(identity);
+                cards.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(5),Margin=new Thickness(0,0,0,6),Child=line});
+            }
+            bottom.Children.Add(Button("닫기",dialog.Close));
+            if(rows.Count==0)cards.Children.Add(new TextBlock{Text="활성 IP 주소가 없습니다.",Foreground=Muted});
+            root.Children.Add(new ScrollViewer{Content=cards,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+            SetOptionContent(dialog,"현재 컴퓨터 IP",root);dialog.ShowDialog();
+
         }
         catch(Exception ex){MessageBox.Show(this,"IP 확인 실패: "+ex.Message);}
     }
     static Border Wrap(UIElement child)=>new(){Background=Panel,CornerRadius=new CornerRadius(10),Margin=new Thickness(3),Padding=new Thickness(8),Child=child};
     static void StyleInput(TextBox t){t.Padding=new Thickness(8,5,8,5);t.Height=32;t.Background=FieldBg;t.Foreground=Brushes.White;t.BorderBrush=FieldEdge;t.CaretBrush=Brushes.White;t.Margin=new Thickness(0,3,6,3);}
     static void Field(Grid g,int col,string label,TextBox t){var s=new StackPanel();s.Children.Add(new TextBlock{Text=label,Foreground=Paint("#c7b9d5"),FontSize=12});StyleInput(t);s.Children.Add(t);Grid.SetColumn(s,col);g.Children.Add(s);}
-    static void StyleButton(Button b,bool danger=false,bool caption=false,bool captionClose=false)
+    internal static void StyleButton(Button b,bool danger=false,bool caption=false,bool captionClose=false)
     {
         static Brush ColorBrush(byte r,byte g,byte b)=>new SolidColorBrush(Color.FromRgb(r,g,b));
         var style=new Style(typeof(Button));
@@ -366,22 +375,10 @@ public sealed class MainWindow : Window
     }
     Window OptionDialog(string title,Window owner,double width,double height)
     {
-        var w=new Window{Owner=owner,Title=title,Width=width,Height=height,MinWidth=width,MinHeight=height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false,WindowStyle=WindowStyle.None};
-        WindowChrome.SetWindowChrome(w,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(0),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(12),UseAeroCaptionButtons=false});
-        return w;
+        var w=new Window{Owner=owner,Title=title,Width=width,Height=height,MinWidth=width,MinHeight=height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        AppTheme.ConfigureDialog(w);return w;
     }
-    void SetOptionContent(Window w,string title,UIElement content)
-    {
-        var shell=new DockPanel{Background=Bg};
-        var bar=new DockPanel{Height=34,Background=Chrome};
-        var close=Button("×",w.Close);close.Margin=new Thickness(0,3,6,3);close.Padding=new Thickness(10,0,10,0);
-        WindowChrome.SetIsHitTestVisibleInChrome(close,true);
-        DockPanel.SetDock(close,Dock.Right);bar.Children.Add(close);
-        bar.Children.Add(new TextBlock{Text=title,FontSize=13,FontWeight=FontWeights.SemiBold,Margin=new Thickness(12,0,0,0),VerticalAlignment=VerticalAlignment.Center});
-        DockPanel.SetDock(bar,Dock.Top);shell.Children.Add(bar);shell.Children.Add(content);
-        shell.SizeChanged+=(_,_)=>{if(shell.ActualWidth>0&&shell.ActualHeight>0)shell.Clip=new RectangleGeometry(new Rect(0,0,shell.ActualWidth,shell.ActualHeight),8,8);};
-        w.Content=new Border{BorderBrush=Paint("#141219"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(12),Child=new Border{BorderBrush=Paint("#e7e1ed"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(10),Child=shell}};
-    }
+    void SetOptionContent(Window w,string title,UIElement content)=>AppTheme.SetDialogContent(w,title,content);
     void ShowOptions()
     {
         if(active!=null||updating||serverMode||preparingEngine||optionsOpen){status.Text="측정 또는 업데이트 중에는 옵션을 열 수 없습니다.";return;}
@@ -522,7 +519,7 @@ public sealed class MainWindow : Window
         serverMode=true;
         try
         {
-            var dialog=new Window{Owner=owner??this,Title="상대 PC 대기 모드 (iPerf3 서버)",Width=530,Height=330,MinWidth=440,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var dialog=OptionDialog("측정 서버 모드",owner??this,560,380);
             var root=new StackPanel{Margin=new Thickness(18)};
             root.Children.Add(new TextBlock{Text="이 컴퓨터에서 전송 요청을 받습니다.",FontSize=20,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
             root.Children.Add(new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n측정하는 PC에서 이 컴퓨터의 IP와 포트를 등록하세요. 신뢰하는 내부 네트워크에서만 사용하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
@@ -572,7 +569,7 @@ public sealed class MainWindow : Window
                 catch(Exception ex){if(!closed)info.Text="대기 실패: "+ex.Message;}
                 finally{server=null;session=null;if(!closed){start.IsEnabled=true;end.IsEnabled=false;portBox.IsEnabled=true;}}
             };
-            dialog.Content=root;dialog.ShowDialog();
+            SetOptionContent(dialog,"측정 서버 모드",root);dialog.ShowDialog();
         }
         finally{serverMode=false;}
     }

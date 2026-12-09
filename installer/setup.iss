@@ -19,6 +19,7 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 UninstallDisplayIcon={app}\NAS-Speed-Monitor.exe
+SetupIconFile=..\src\Assets\app.ico
 [Files]
 Source: "..\publish\NAS-Speed-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Tasks]
