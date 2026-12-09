@@ -378,11 +378,12 @@ public sealed class MainWindow : Window
         {
             var release=await SelfUpdate.Find();
             if(release==null){if(manual)MessageBox.Show("현재 버전이 최신입니다.");return;}
-            if(MessageBox.Show(this,$"새 버전 {release.Version}을 설치하고 자동으로 다시 실행할까요?","자동 업데이트",MessageBoxButton.YesNo,MessageBoxImage.Information)!=MessageBoxResult.Yes)return;
-            status.Text="새 버전 다운로드 및 확인 중…";
-            Save();
-            await SelfUpdate.DownloadAndStart(release);
-            Application.Current.Shutdown();
+            var result=UpdateWindow.ConfirmDownload(this,release,Save);
+            if(result==true)
+            {
+                status.Text="다운로드 및 검증 완료 · 설치 프로그램 시작";
+                Application.Current.Shutdown();
+            }
         }
         catch(Exception ex){status.Text="업데이트 실패: "+ex.Message;if(manual)MessageBox.Show(status.Text);}
         finally{updating=false;profileRow.IsEnabled=true;foreach(var b in starts)b.IsEnabled=true;}
