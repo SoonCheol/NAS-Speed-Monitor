@@ -45,7 +45,7 @@ public static class Program
     }
 }
 public record TargetProfile(string Name,string Host,string Port);
-public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps", string ServerPort = "5201", bool ServerAutoStart = false);
+public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps", string ServerPort = "5201", bool ServerAutoStart = false, string ClientAdapterId = "", List<string>? ServerAdapterIds = null);
 public sealed class MainWindow : Window
 {
     static Brush Paint(string hex)=>(Brush)new BrushConverter().ConvertFromString(hex)!;
@@ -62,7 +62,9 @@ public sealed class MainWindow : Window
     static readonly string SettingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NAS-Speed-Monitor","settings.json");
     readonly TextBox host = new(), port = new(), seconds = new(), targetName = new();
     bool preparingEngine;
-    readonly ServerSession listener=new();
+    readonly ServerGroup listener=new();
+    string clientAdapterId="";
+    List<string> serverAdapterIds=new();
     string serverPort="5201";
     bool serverAutoStart;
     bool exiting;
@@ -157,12 +159,12 @@ public sealed class MainWindow : Window
             RefreshProfiles(selected);
             if(selected!=null)LoadProfile(selected);else ClearTarget();
             useMbps=string.Equals(s.SpeedUnit,"Mbps",StringComparison.OrdinalIgnoreCase);
-            serverPort=int.TryParse(s.ServerPort,out int sp)&&sp>=1&&sp<=65535?sp.ToString(CultureInfo.InvariantCulture):"5201";serverAutoStart=s.ServerAutoStart;
+            serverPort=int.TryParse(s.ServerPort,out int sp)&&sp>=1&&sp<=65535?sp.ToString(CultureInfo.InvariantCulture):"5201";serverAutoStart=s.ServerAutoStart;clientAdapterId=s.ClientAdapterId??"";serverAdapterIds=s.ServerAdapterIds?.Distinct().ToList()??new();
         }
         catch{seconds.Text="10";RefreshProfiles(null);ClearTarget();}
         SetUnit(useMbps,false);
         if(!smokeTest){Closing+=(_,_)=>{exiting=true;active?.Cancel();listener.Stop();Save();};
-        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded&&!exiting){if(serverAutoStart)_=listener.StartAsync(int.Parse(serverPort,CultureInfo.InvariantCulture));await CheckUpdate(false);}};}
+        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded&&!exiting){if(serverAutoStart)_=listener.StartAsync(int.Parse(serverPort,CultureInfo.InvariantCulture),serverAdapterIds.ToArray());await CheckUpdate(false);}};}
     }
     UIElement BuildTitleBar()
     {
@@ -363,7 +365,7 @@ public sealed class MainWindow : Window
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);
             var selected=(targets.SelectedItem as TargetProfile)?.Name??"";
-            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,"",profiles,selected,useMbps?"Mbps":"Gbps",serverPort,serverAutoStart)));
+            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,"",profiles,selected,useMbps?"Mbps":"Gbps",serverPort,serverAutoStart,clientAdapterId,serverAdapterIds)));
             return true;
         }
         catch(Exception ex){status.Text="설정 저장 실패: "+ex.Message;return false;}
@@ -411,6 +413,17 @@ public sealed class MainWindow : Window
             {
                 Select(dev);
                 var panel=new DockPanel();
+                var adapterRow=new DockPanel{Margin=new Thickness(0,0,0,8)};
+                var choose=Button("네트워크 카드 선택",()=>{
+                    var choice=ChooseAdapters(w,false,new[]{clientAdapterId});
+                    if(choice==null)return;
+                    var old=clientAdapterId;clientAdapterId=choice.FirstOrDefault()??"";
+                    if(!Save())clientAdapterId=old;
+                    DevicePage();
+                });
+                DockPanel.SetDock(choose,Dock.Right);adapterRow.Children.Add(choose);
+                adapterRow.Children.Add(new TextBlock{Text="측정 카드: "+NetworkCards.Summary(new[]{clientAdapterId}),Foreground=Muted,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center});
+                DockPanel.SetDock(adapterRow,Dock.Top);panel.Children.Add(adapterRow);
                 var header=new DockPanel{Margin=new Thickness(0,0,0,8)};
                 var actionsTop=new StackPanel{Orientation=Orientation.Horizontal};DockPanel.SetDock(actionsTop,Dock.Right);header.Children.Add(actionsTop);
                 actionsTop.Children.Add(Button("서버 검색",()=>{if(SearchServers(w))DevicePage();}));
@@ -468,18 +481,26 @@ public sealed class MainWindow : Window
                 fields.Children.Add(new TextBlock{Text="컴퓨터 이름: "+Environment.MachineName,Foreground=Muted,Margin=new Thickness(0,0,0,8)});
                 var portRow=new DockPanel();var portBox=new TextBox{Text=serverPort,Width=100};StyleInput(portBox);
                 DockPanel.SetDock(portBox,Dock.Right);portRow.Children.Add(portBox);portRow.Children.Add(new TextBlock{Text="서버 포트",VerticalAlignment=VerticalAlignment.Center});fields.Children.Add(portRow);
+                var chooseCards=Button("서버 네트워크 카드 선택",()=>{
+                    var choice=ChooseAdapters(w,true,serverAdapterIds);
+                    if(choice==null)return;
+                    var old=serverAdapterIds;serverAdapterIds=choice;
+                    if(!Save())serverAdapterIds=old;
+                    ServerPage();
+                });fields.Children.Add(chooseCards);
+                fields.Children.Add(new TextBlock{Text="대기 카드: "+NetworkCards.Summary(serverAdapterIds),Foreground=Muted,TextWrapping=TextWrapping.Wrap});
                 fields.Children.Add(new TextBlock{Text="클라이언트 접속 주소",Foreground=Muted,Margin=new Thickness(0,8,0,4)});
                 var addresses=new StackPanel();fields.Children.Add(addresses);
                 void RenderAddresses()
                 {
                     addresses.Children.Clear();
-                    foreach(var address in NetworkDiscovery.LocalAddresses())
+                    foreach(var address in NetworkDiscovery.LocalAddresses().Where(x=>listener.Running?listener.AllInterfaces||listener.ListeningAddresses.Contains(x.Address.ToString()):serverAdapterIds.Count==0||NetworkCards.SelectedAddresses(serverAdapterIds).Any(a=>a.Equals(x.Address))))
                     {
                         string endpoint=address.Address.AddressFamily==AddressFamily.InterNetworkV6?$"[{address.Address}]:{portBox.Text}":$"{address.Address}:{portBox.Text}";
                         var line=new DockPanel();var copy=Button("전체 복사",()=>{try{Clipboard.SetText(endpoint);}catch(Exception ex){MessageBox.Show(w,ex.Message);}});
                         DockPanel.SetDock(copy,Dock.Right);line.Children.Add(copy);
                         var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
-                        identity.Children.Add(new TextBlock{Text=address.Adapter+" · "+(address.Address.AddressFamily==AddressFamily.InterNetwork?"IPv4":"IPv6"),Foreground=Muted,FontSize=12});
+                        identity.Children.Add(new TextBlock{Text=NetworkCards.LabelForAddress(address.Address)+" · "+(address.Address.AddressFamily==AddressFamily.InterNetwork?"IPv4":"IPv6"),Foreground=Muted,FontSize=12,TextWrapping=TextWrapping.Wrap});
                         identity.Children.Add(new TextBlock{Text=endpoint,FontSize=16,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
                         line.Children.Add(identity);addresses.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(8,3,8,3),Margin=new Thickness(0,0,0,5),Child=line});
                     }
@@ -488,7 +509,8 @@ public sealed class MainWindow : Window
                 void Refresh()
                 {
                     state.Text=listener.Status;state.Foreground=listener.Listening?Green:Muted;
-                    start.IsEnabled=!listener.Running;stopServer.IsEnabled=listener.Running;portBox.IsEnabled=!listener.Running;
+                    start.IsEnabled=!listener.Running;stopServer.IsEnabled=listener.Running;portBox.IsEnabled=!listener.Running;chooseCards.IsEnabled=!listener.Running;
+                    RenderAddresses();
                     if(listener.Running&&listener.Port>0&&portBox.Text!=listener.Port.ToString())portBox.Text=listener.Port.ToString();
                 }
                 void SavePort()
@@ -507,7 +529,7 @@ public sealed class MainWindow : Window
                     if(!int.TryParse(portBox.Text,out int pn)||pn<1||pn>65535){MessageBox.Show(w,"포트는 1~65535 사이로 입력하세요.");return;}
                     var before=serverPort;serverPort=pn.ToString(CultureInfo.InvariantCulture);
                     if(!Save()){serverPort=before;return;}
-                    await listener.StartAsync(pn);
+                    await listener.StartAsync(pn,serverAdapterIds.ToArray());
                 };
                 listener.Changed+=Refresh;detachServer=()=>{listener.Changed-=Refresh;detachServer=null;};
                 fields.Children.Add(Button("IP 주소 새로 확인",RenderAddresses));
@@ -520,6 +542,57 @@ public sealed class MainWindow : Window
             DevicePage();SetOptionContent(w,"옵션",layout);w.ShowDialog();
         }
         finally{optionsOpen=false;}
+    }
+    List<string>? ChooseAdapters(Window owner,bool multi,IEnumerable<string> selected)
+    {
+        var w=OptionDialog(multi?"서버 네트워크 카드":"클라이언트 네트워크 카드",owner,650,520);
+        var root=new DockPanel{Margin=new Thickness(14)};
+        var current=selected.Where(x=>!string.IsNullOrEmpty(x)).ToHashSet();
+        var auto=current.Count==0;
+        var heading=new TextBlock{Text=multi?"서버 대기를 허용할 카드를 선택하세요.":"속도 측정 및 서버 검색에 사용할 카드를 선택하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
+        DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var save=Button("적용",()=>{});buttons.Children.Add(Button("취소",w.Close));buttons.Children.Add(save);
+        DockPanel.SetDock(buttons,Dock.Bottom);root.Children.Add(buttons);
+        var list=new StackPanel();root.Children.Add(new ScrollViewer{Content=list,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
+        string previous="";
+        List<string>? result=null;
+        void Render(bool force=false)
+        {
+            var cards=NetworkCards.Read();
+            var signature=string.Join("|",cards.Select(x=>x.Id+x.Speed+x.Connected+string.Join(",",x.Addresses.Select(a=>a.ToString()))));
+            if(!force&&signature==previous)return;
+            previous=signature;list.Children.Clear();
+            var automatic=new RadioButton{Content=multi?"모든 네트워크 카드 (자동)":"자동 선택 (Windows 기본)",IsChecked=auto,Foreground=Brushes.White,Margin=new Thickness(8),GroupName="adapterAuto"};
+            automatic.Click+=(_,_)=>{auto=true;current.Clear();Render(true);};list.Children.Add(automatic);
+            foreach(var card in cards)
+            {
+                var row=new DockPanel();
+                var choice=new CheckBox{IsChecked=!auto&&current.Contains(card.Id),IsEnabled=card.Usable,Margin=new Thickness(4,4,10,4),VerticalAlignment=VerticalAlignment.Center};
+                choice.Click+=(_,_)=>{
+                    auto=false;
+                    if(choice.IsChecked==true){if(!multi)current.Clear();current.Add(card.Id);}
+                    else current.Remove(card.Id);
+                    if(current.Count==0)auto=true;Render(true);
+                };
+                DockPanel.SetDock(choice,Dock.Left);row.Children.Add(choice);
+                var speed=new TextBlock{Text=card.SpeedText,Foreground=card.Connected?Green:Muted,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
+                DockPanel.SetDock(speed,Dock.Right);row.Children.Add(speed);
+                var identity=new StackPanel();
+                identity.Children.Add(new TextBlock{Text=card.Name,FontWeight=FontWeights.SemiBold});
+                identity.Children.Add(new TextBlock{Text=card.Model,Foreground=Muted,FontSize=12,TextWrapping=TextWrapping.Wrap});
+                identity.Children.Add(new TextBlock{Text=card.Addresses.Count==0?(card.Connected?"IP 주소 없음":"연결 끊김"):string.Join(" · ",card.Addresses),Foreground=Muted,FontSize=12,TextWrapping=TextWrapping.Wrap});
+                row.Children.Add(identity);
+                list.Children.Add(new Border{Background=current.Contains(card.Id)?Paint("#40364e"):FieldBg,BorderBrush=current.Contains(card.Id)?Paint("#a875db"):FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(8),Margin=new Thickness(0,0,0,6),Child=row});
+            }
+            foreach(var missing in current.Where(id=>!cards.Any(c=>c.Id==id)))
+                list.Children.Add(new TextBlock{Text="이전에 선택한 카드가 없습니다: "+missing,Foreground=Muted,TextWrapping=TextWrapping.Wrap});
+            save.IsEnabled=auto||(current.Count>0&&current.All(id=>cards.Any(c=>c.Id==id&&c.Usable)));
+        }
+        save.Click+=(_,_)=>{result=auto?new():current.ToList();w.DialogResult=true;};
+        timer.Tick+=(_,_)=>Render();w.Closed+=(_,_)=>timer.Stop();
+        Render(true);SetOptionContent(w,w.Title,root);timer.Start();w.ShowDialog();return result;
     }
     bool EditDevice(Window owner,TargetProfile? item,TargetProfile? suggestion=null)
     {
@@ -597,7 +670,7 @@ public sealed class MainWindow : Window
         var w=OptionDialog("iPerf3 서버 검색",owner,620,460);
         var root=new DockPanel{Margin=new Thickness(14)};
         var header=new StackPanel();
-        header.Children.Add(new TextBlock{Text="현재 연결된 사설 IPv4 네트워크 검색 (각 어댑터 최대 /24 범위)",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
+        header.Children.Add(new TextBlock{Text="검색 카드: "+NetworkCards.Summary(new[]{clientAdapterId})+" · 사설 IPv4 최대 /24",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
         var row=new StackPanel{Orientation=Orientation.Horizontal};
         var pbox=new TextBox{Text="5201",Width=100};StyleInput(pbox);
         row.Children.Add(new TextBlock{Text="검색 포트",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
@@ -639,7 +712,7 @@ public sealed class MainWindow : Window
             {
                 info.Text="측정 엔진 준비 중…";
                 var exe=await EngineProvisioner.PrepareAsync(cts.Token);
-                var count=await NetworkDiscovery.ScanAsync(exe,pn,progress,cts.Token);
+                var count=await NetworkDiscovery.ScanAsync(exe,pn,progress,cts.Token,clientAdapterId);
                 await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.Background);
                 if(!closed)info.Text=$"검색 완료 · {count}개 확인. 사용 중이거나 방화벽으로 차단된 서버는 검색되지 않을 수 있습니다.";
             }
@@ -664,10 +737,11 @@ public sealed class MainWindow : Window
         {
             status.Text="측정 엔진 확인 중…";
             var exe=await EngineProvisioner.PrepareAsync(cts.Token);
+            var binding=await NetworkCards.ResolveClientAsync(clientAdapterId,h,cts.Token);
             foreach(var phase in mode=="both"?new[]{"up","down"}:new[]{mode})
             {
                 status.Text=phase=="up"?"업로드 측정 중…":phase=="down"?"다운로드 측정 중…":"양방향 동시 측정 중…";
-                await Measure(exe,h,p,t,phase,cts.Token);
+                await Measure(exe,h,p,t,phase,cts.Token,binding);
             }
             summary.Text=string.Join("   |   ",new[]{Result("업로드",upSamples),Result("다운로드",downSamples)}.Where(s=>s.Length>0));
             status.Text="측정 완료 · 계기판은 구간 가중 평균";
@@ -691,11 +765,12 @@ public sealed class MainWindow : Window
         if(summary.Text.Length>0)summary.Text=string.Join("   |   ",new[]{Result("업로드",upSamples),Result("다운로드",downSamples)}.Where(s=>s.Length>0));
         if(save)Save();
     }
-    async Task Measure(string exe,string h,int p,int t,string mode,CancellationToken token)
+    async Task Measure(string exe,string h,int p,int t,string mode,CancellationToken token,IPAddress? binding)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(t+20));var ct=deadline.Token;
         var psi=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!};
         foreach(var arg in new[]{"-c",h,"-p",p.ToString(CultureInfo.InvariantCulture),"-t",t.ToString(CultureInfo.InvariantCulture),"-i","1","--forceflush","--json-stream"})psi.ArgumentList.Add(arg);
+        NetworkCards.AddBind(psi,binding);
         if(mode=="down")psi.ArgumentList.Add("-R");if(mode=="bidir")psi.ArgumentList.Add("--bidir");
         using var proc=Process.Start(psi)??throw new InvalidOperationException("iPerf3 실행 실패");
         using var registration=ct.Register(()=>{try{if(!proc.HasExited)proc.Kill(true);}catch{}});

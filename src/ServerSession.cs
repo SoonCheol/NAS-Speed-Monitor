@@ -23,7 +23,7 @@ internal sealed class ServerSession
         Notify("서버 중지 중…");
     }
     static void Kill(Process? p){try{if(p!=null&&!p.HasExited)p.Kill(true);}catch{}}
-    internal async Task StartAsync(int port)
+    internal async Task StartAsync(int port,System.Net.IPAddress? bind=null)
     {
         if(Running)return;
         using var cts=new CancellationTokenSource();session=cts;Port=port;
@@ -35,6 +35,7 @@ internal sealed class ServerSession
             cts.Token.ThrowIfCancellationRequested();
             var psi=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=Path.GetDirectoryName(exe)!};
             foreach(var arg in new[]{"-s","-p",port.ToString(CultureInfo.InvariantCulture),"--forceflush"})psi.ArgumentList.Add(arg);
+            NetworkCards.AddBind(psi,bind);
             using var p=Process.Start(psi)??throw new InvalidOperationException("서버 실행 실패");
             process=p;
             using var registration=cts.Token.Register(()=>Kill(p));
