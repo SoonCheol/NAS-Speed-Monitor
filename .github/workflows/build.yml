@@ -17,6 +17,12 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish single executable
         run: dotnet publish src/NasSpeedMonitor.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+      - name: Verify WPF main window startup
+        shell: pwsh
+        run: |
+          $p = Start-Process (Resolve-Path publish/NAS-Speed-Monitor.exe).Path -ArgumentList '--ui-smoke-test' -PassThru
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "WPF startup test timed out" }
+          if ($p.ExitCode -ne 0) { throw "WPF startup test failed: $($p.ExitCode)" }
       - name: Verify engine automatic installation
         shell: pwsh
         run: |

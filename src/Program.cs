@@ -29,6 +29,18 @@ public static class Program
         }
         if(args.Length==4 && args[0]=="--apply-update"){SelfUpdate.Apply(args);return 0;}
         if(args.Length==3 && args[0]=="--finish-update")SelfUpdate.CleanupLater(args[1],args[2]);
+        if(args.Length==1&&args[0]=="--ui-smoke-test")
+        {
+            try
+            {
+                var app=new Application();
+                var w=new MainWindow(true);
+                w.Show();w.UpdateLayout();
+                w.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                w.Close();return 0;
+            }
+            catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        }
         return new Application().Run(new MainWindow());
     }
 }
@@ -51,6 +63,8 @@ public sealed class MainWindow : Window
     readonly TextBox host = new(), port = new(), seconds = new(), targetName = new();
     bool preparingEngine, serverMode;
     readonly Button serverButton=new(){Content="상대 PC 대기"};
+    readonly TextBlock addressHint=new(){Foreground=Muted,FontSize=12,Margin=new Thickness(4,2,0,4)};
+    bool optionsOpen;
     readonly ComboBox targets = new(){MinWidth=150,Margin=new Thickness(0,3,6,3),Padding=new Thickness(6),DisplayMemberPath="Name"};
     readonly Grid profileRow = new(){Margin=new Thickness(0,0,0,6)};
     readonly List<TargetProfile> profiles = new();
@@ -65,56 +79,53 @@ public sealed class MainWindow : Window
     readonly Button stop = new(){Content="중단",IsEnabled=false};
     CancellationTokenSource? active;
     readonly List<(double Time,double Rate)> upSamples = new(), downSamples = new();
-    public MainWindow()
+    public MainWindow(bool smokeTest=false)
     {
         Title=$"NAS Speed Monitor v{SelfUpdate.Current.ToString(3)}"; Width=840; Height=830; MinWidth=680; MinHeight=720;
         Background=Bg; Foreground=Brushes.White; FontFamily=new FontFamily("Malgun Gothic"); FontSize=14;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.CanResize;
-        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0),UseAeroCaptionButtons=false});
+        WindowChrome.SetWindowChrome(this,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(12),UseAeroCaptionButtons=false});
         var shell=new DockPanel{LastChildFill=true,Background=Bg};
         var titleBar=BuildTitleBar();DockPanel.SetDock(titleBar,Dock.Top);shell.Children.Add(titleBar);
         var root=new DockPanel{Margin=new Thickness(14,10,14,12)};shell.Children.Add(root);
-        var frame=new Border{BorderBrush=Frame,BorderThickness=new Thickness(2),Child=shell};
-        StateChanged+=(_,_)=>frame.BorderThickness=WindowState==WindowState.Maximized?new Thickness(0):new Thickness(2);
+        var inner=new Border{BorderBrush=Paint("#e7e1ed"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(10),Background=Bg,Child=shell};
+        var frame=new Border{BorderBrush=Paint("#141219"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(12),Background=Bg,Child=inner};
+        void UpdateFrame()
+        {
+            bool max=WindowState==WindowState.Maximized;
+            frame.BorderThickness=inner.BorderThickness=max?new Thickness(0):new Thickness(2);
+            frame.CornerRadius=new CornerRadius(max?0:12);inner.CornerRadius=new CornerRadius(max?0:10);
+            if(shell.ActualWidth>0&&shell.ActualHeight>0)
+                shell.Clip=new RectangleGeometry(new Rect(0,0,shell.ActualWidth,shell.ActualHeight),max?0:8,max?0:8);
+        }
+        shell.SizeChanged+=(_,_)=>UpdateFrame();
+        StateChanged+=(_,_)=>UpdateFrame();
         Content=frame;
         var top=new StackPanel(); DockPanel.SetDock(top,Dock.Top); root.Children.Add(top);
-        var settingsPanel=new StackPanel();
         StyleTargetCombo(targets);
-        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
-        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
+        profileRow.Margin=new Thickness(0,0,0,2);
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         profileRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
         var targetList=new StackPanel();
-        targetList.Children.Add(new TextBlock{Text="저장된 NAS / 컴퓨터",Foreground=Muted});
+        targetList.Children.Add(new TextBlock{Text="측정 대상",Foreground=Paint("#c7b9d5"),FontSize=12});
         targetList.Children.Add(targets);profileRow.Children.Add(targetList);
-        Field(profileRow,1,"장치 이름",targetName);
-        var editButtons=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Bottom};
-        editButtons.Children.Add(Button("추가",()=>StoreProfile(false)));
-        editButtons.Children.Add(Button("수정",()=>StoreProfile(true)));
-        editButtons.Children.Add(Button("삭제",DeleteProfile));
-        Grid.SetColumn(editButtons,2);profileRow.Children.Add(editButtons);
-        targets.SelectionChanged+=(_,_)=>{if(!refreshingProfiles && targets.SelectedItem is TargetProfile item){LoadProfile(item);Save();}};
-        settingsPanel.Children.Add(profileRow);
-        var config=new Grid{Margin=new Thickness(0,0,0,6)};
-        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
-        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        config.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        Field(config,0,"IP / 호스트 주소",host);Field(config,1,"포트",port);Field(config,2,"시간 (초)",seconds);settingsPanel.Children.Add(config);
-        top.Children.Add(new Border{Background=ControlsBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Padding=new Thickness(10,8,10,4),Child=settingsPanel});
-        var toolbar=new DockPanel{Margin=new Thickness(0,3,0,5),LastChildFill=false};
-        var tools=new StackPanel{Orientation=Orientation.Horizontal};
-        DockPanel.SetDock(tools,Dock.Left);toolbar.Children.Add(tools);
-        tools.Children.Add(Button("내 IP 확인",ShowLocalAddresses));
-        tools.Children.Add(Button("업데이트 확인",async ()=>await CheckUpdate(true)));
-        var unitRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
-        DockPanel.SetDock(unitRow,Dock.Right);toolbar.Children.Add(unitRow);
-        StyleButton(serverButton);serverButton.Click+=(_,_)=>ShowServerMode();tools.Children.Add(serverButton);
-        unitRow.Children.Add(new TextBlock{Text="속도 단위",Foreground=Muted,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
+        Field(profileRow,1,"측정 시간 (초)",seconds);
+        var units=new StackPanel();
+        units.Children.Add(new TextBlock{Text="속도 단위",Foreground=Paint("#c7b9d5"),FontSize=12});
+        var unitRow=new StackPanel{Orientation=Orientation.Horizontal};
         StyleButton(mbpsButton);StyleButton(gbpsButton);
         mbpsButton.MinWidth=76;gbpsButton.MinWidth=76;
+        mbpsButton.Height=gbpsButton.Height=32;
+        mbpsButton.Margin=gbpsButton.Margin=new Thickness(3,3,0,3);
         mbpsButton.Click+=(_,_)=>SetUnit(true,true);
         gbpsButton.Click+=(_,_)=>SetUnit(false,true);
-        unitRow.Children.Add(mbpsButton);unitRow.Children.Add(gbpsButton);top.Children.Add(toolbar);
+        unitRow.Children.Add(mbpsButton);unitRow.Children.Add(gbpsButton);units.Children.Add(unitRow);
+        Grid.SetColumn(units,2);profileRow.Children.Add(units);
+        targets.SelectionChanged+=(_,_)=>{if(!refreshingProfiles&&targets.SelectedItem is TargetProfile item){LoadProfile(item);Save();}};
+        var settingsPanel=new StackPanel();settingsPanel.Children.Add(profileRow);settingsPanel.Children.Add(addressHint);
+        top.Children.Add(new Border{Background=ControlsBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Padding=new Thickness(10,8,10,4),Margin=new Thickness(0,0,0,5),Child=settingsPanel});
         var bottom=new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
         var statusPanel=new StackPanel{Margin=new Thickness(0,3,0,0)};
         statusPanel.Children.Add(summary);statusPanel.Children.Add(status);
@@ -135,18 +146,18 @@ public sealed class MainWindow : Window
             host.Text=s.Host;port.Text=s.Port;seconds.Text=s.Seconds;
             if(s.Profiles!=null)profiles.AddRange(s.Profiles.Where(x=>x!=null&&!string.IsNullOrWhiteSpace(x.Name)&&!string.IsNullOrWhiteSpace(x.Host)));
             // Migrate the old single address only when no profile list existed.
-            if(s.Profiles==null&&!string.IsNullOrWhiteSpace(s.Host))
+            if((s.Profiles==null||s.Profiles.Count==0)&&!string.IsNullOrWhiteSpace(s.Host))
                 profiles.Add(new TargetProfile(s.Host,s.Host,s.Port));
             var selected=profiles.FirstOrDefault(x=>string.Equals(x.Name,s.SelectedName,StringComparison.OrdinalIgnoreCase));
-            if(selected==null&&s.Profiles==null)selected=profiles.FirstOrDefault();
+            if(selected==null)selected=profiles.FirstOrDefault();
             RefreshProfiles(selected);
-            if(selected!=null)targetName.Text=selected.Name;
+            if(selected!=null)LoadProfile(selected);else ClearTarget();
             useMbps=string.Equals(s.SpeedUnit,"Mbps",StringComparison.OrdinalIgnoreCase);
         }
-        catch{port.Text="5201";seconds.Text="10";RefreshProfiles(null);}
+        catch{seconds.Text="10";RefreshProfiles(null);ClearTarget();}
         SetUnit(useMbps,false);
-        Closing+=(_,_)=>{active?.Cancel();Save();};
-        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded)await CheckUpdate(false);};
+        if(!smokeTest){Closing+=(_,_)=>{active?.Cancel();Save();};
+        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded)await CheckUpdate(false);};}
     }
     UIElement BuildTitleBar()
     {
@@ -165,6 +176,8 @@ public sealed class MainWindow : Window
             System.Windows.Automation.AutomationProperties.SetName(b,tip);
             b.Click+=(_,_)=>action();buttons.Children.Add(b);return b;
         }
+        Caption("M12,3 L14,3 15,6 18,7 21,6 22,9 20,12 21,15 22,16 20,19 17,18 14,20 14,22 10,22 9,19 6,18 3,19 1,16 4,13 3,10 1,8 3,5 6,6 9,5 10,3 Z M12,9 A3,3 0 1 0 12,15 A3,3 0 1 0 12,9","옵션",ShowOptions);
+        Caption("M20,10 A8,8 0 1 0 18,18 M20,4 L20,10 14,10","업데이트 확인",async ()=>await CheckUpdate(true));
         Button? pin=null;
         pin=Caption(pinGeometry,"항상 위",()=>{
             Topmost=!Topmost;
@@ -241,7 +254,7 @@ public sealed class MainWindow : Window
         combo.Style=(Style)XamlReader.Parse(xaml);
     }
     sealed record LocalAddress(string Adapter,string Address,string Family);
-    void ShowLocalAddresses()
+    void ShowLocalAddresses(Window? owner=null)
     {
         try
         {
@@ -258,7 +271,7 @@ public sealed class MainWindow : Window
                 }
             }
             rows=rows.OrderBy(x=>x.Family).ThenBy(x=>x.Adapter).ThenBy(x=>x.Address).ToList();
-            var dialog=new Window{Owner=this,Title="현재 컴퓨터 IP",Width=560,Height=360,MinWidth=400,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var dialog=new Window{Owner=owner??this,Title="현재 컴퓨터 IP",Width=560,Height=360,MinWidth=400,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
             var root=new DockPanel{Margin=new Thickness(16)};
             var heading=new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n활성 네트워크 어댑터의 로컬 IP 주소",Foreground=Muted,Margin=new Thickness(0,0,0,10),TextWrapping=TextWrapping.Wrap};
             DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
@@ -341,36 +354,138 @@ public sealed class MainWindow : Window
         try{targets.ItemsSource=null;targets.ItemsSource=profiles.ToArray();targets.SelectedItem=selected;}
         finally{refreshingProfiles=false;}
     }
-    void LoadProfile(TargetProfile item){targetName.Text=item.Name;host.Text=item.Host;port.Text=item.Port;}
-    void StoreProfile(bool edit)
+    void LoadProfile(TargetProfile item)
     {
-        if(active!=null||updating)return;
-        var name=targetName.Text.Trim();var address=host.Text.Trim();
-        if(name.Length==0||address.Length==0||address.StartsWith('-')||address.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535)
-        {status.Text="장치 이름, IP / 호스트 주소, 포트(1~65535)를 입력하세요.";return;}
-        var selected=targets.SelectedItem as TargetProfile;
-        if(edit&&selected==null){status.Text="수정할 장치를 먼저 선택하세요.";return;}
-        if(profiles.Any(x=>string.Equals(x.Name,name,StringComparison.OrdinalIgnoreCase)&&(!edit||x!=selected)))
-        {status.Text="이미 같은 이름이 등록되어 있습니다.";return;}
-        var item=new TargetProfile(name,address,p.ToString(CultureInfo.InvariantCulture));
-        if(edit)profiles[profiles.IndexOf(selected!)]=item;else profiles.Add(item);
-        RefreshProfiles(item);LoadProfile(item);
-        if(Save())status.Text=edit?"장치 수정 완료":"장치 추가 완료";
+        targetName.Text=item.Name;host.Text=item.Host;port.Text=item.Port;
+        addressHint.Text=$"대상 주소: {item.Host}:{item.Port}";
     }
-    void DeleteProfile()
+    void ClearTarget()
     {
-        if(active!=null||updating||targets.SelectedItem is not TargetProfile item)return;
-        if(MessageBox.Show(this,$"'{item.Name}' 장치를 목록에서 삭제할까요?","장치 삭제",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
-        profiles.Remove(item);RefreshProfiles(profiles.FirstOrDefault());
-        if(targets.SelectedItem is TargetProfile next)LoadProfile(next);
-        else{targetName.Clear();host.Clear();port.Text="5201";}
-        if(Save())status.Text="장치 삭제 완료";
+        targetName.Clear();host.Clear();port.Text="5201";
+        addressHint.Text="등록된 장치가 없습니다. 타이틀바의 옵션에서 상대 장치를 추가하세요.";
+    }
+    Window OptionDialog(string title,Window owner,double width,double height)
+    {
+        var w=new Window{Owner=owner,Title=title,Width=width,Height=height,MinWidth=width,MinHeight=height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false,WindowStyle=WindowStyle.None};
+        WindowChrome.SetWindowChrome(w,new WindowChrome{CaptionHeight=34,ResizeBorderThickness=new Thickness(0),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(12),UseAeroCaptionButtons=false});
+        return w;
+    }
+    void SetOptionContent(Window w,string title,UIElement content)
+    {
+        var shell=new DockPanel{Background=Bg};
+        var bar=new DockPanel{Height=34,Background=Chrome};
+        var close=Button("×",w.Close);close.Margin=new Thickness(0,3,6,3);close.Padding=new Thickness(10,0,10,0);
+        WindowChrome.SetIsHitTestVisibleInChrome(close,true);
+        DockPanel.SetDock(close,Dock.Right);bar.Children.Add(close);
+        bar.Children.Add(new TextBlock{Text=title,FontSize=13,FontWeight=FontWeights.SemiBold,Margin=new Thickness(12,0,0,0),VerticalAlignment=VerticalAlignment.Center});
+        DockPanel.SetDock(bar,Dock.Top);shell.Children.Add(bar);shell.Children.Add(content);
+        shell.SizeChanged+=(_,_)=>{if(shell.ActualWidth>0&&shell.ActualHeight>0)shell.Clip=new RectangleGeometry(new Rect(0,0,shell.ActualWidth,shell.ActualHeight),8,8);};
+        w.Content=new Border{BorderBrush=Paint("#141219"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(12),Child=new Border{BorderBrush=Paint("#e7e1ed"),BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(10),Child=shell}};
+    }
+    void ShowOptions()
+    {
+        if(active!=null||updating||serverMode||preparingEngine||optionsOpen){status.Text="측정 또는 업데이트 중에는 옵션을 열 수 없습니다.";return;}
+        optionsOpen=true;
+        try
+        {
+            var w=OptionDialog("옵션",this,610,480);
+            var layout=new DockPanel{Margin=new Thickness(14)};
+            var tabs=new UniformGridCompat(3);DockPanel.SetDock(tabs,Dock.Top);layout.Children.Add(tabs);
+            var body=new ContentControl{Margin=new Thickness(0,12,0,0)};layout.Children.Add(body);
+            var dev=Button("상대 장치 관리",()=>{});var local=Button("현재 컴퓨터",()=>{});var server=Button("서버 모드",()=>{});
+            tabs.Children.Add(dev);tabs.Children.Add(local);tabs.Children.Add(server);
+            void Select(Button current)
+            {
+                foreach(var x in new[]{dev,local,server}){x.ClearValue(BackgroundProperty);x.ClearValue(BorderBrushProperty);}
+                current.Background=Paint("#59406e");current.BorderBrush=Paint("#a875db");
+            }
+            void DevicePage()
+            {
+                Select(dev);
+                var panel=new DockPanel();
+                var add=Button("＋ 상대 장치 추가",()=>{if(EditDevice(w,null))DevicePage();});DockPanel.SetDock(add,Dock.Bottom);panel.Children.Add(add);
+                var list=new StackPanel();
+                foreach(var item in profiles.ToArray())
+                {
+                    var row=new DockPanel{LastChildFill=true};
+                    var actions=new StackPanel{Orientation=Orientation.Horizontal};DockPanel.SetDock(actions,Dock.Right);row.Children.Add(actions);
+                    actions.Children.Add(Button("수정",()=>{if(EditDevice(w,item))DevicePage();}));
+                    actions.Children.Add(Button("삭제",()=>{
+                        if(MessageBox.Show(w,$"'{item.Name}' 장치를 삭제할까요?","장치 삭제",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)
+                        {
+                            var next=profiles.Where(x=>x!=item).ToList();
+                            var selected=targets.SelectedItem as TargetProfile;
+                            if(CommitProfiles(w,next,selected==item?next.FirstOrDefault():selected))DevicePage();
+                        }
+                    }));
+                    var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,0,0)};
+                    identity.Children.Add(new TextBlock{Text=item.Name,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
+                    identity.Children.Add(new TextBlock{Text=$"{item.Host}:{item.Port}",Foreground=Muted,FontSize=12,TextTrimming=TextTrimming.CharacterEllipsis});
+                    row.Children.Add(identity);
+                    list.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,0,6),Padding=new Thickness(6,3,6,3),Child=row});
+                }
+                if(profiles.Count==0)list.Children.Add(new TextBlock{Text="등록된 상대 장치가 없습니다.",Foreground=Muted,Margin=new Thickness(8)});
+                panel.Children.Add(new ScrollViewer{Content=list,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+                body.Content=panel;
+            }
+            void LocalPage()
+            {
+                Select(local);var panel=new StackPanel{Margin=new Thickness(10)};
+                panel.Children.Add(new TextBlock{Text="현재 컴퓨터 정보",FontSize=19,FontWeight=FontWeights.SemiBold});
+                panel.Children.Add(new TextBlock{Text=Environment.MachineName,Foreground=Muted,Margin=new Thickness(0,8,0,8)});
+                panel.Children.Add(Button("내 IP 주소 확인 및 복사",()=>ShowLocalAddresses(w)));body.Content=panel;
+            }
+            void ServerPage()
+            {
+                Select(server);var panel=new StackPanel{Margin=new Thickness(10)};
+                panel.Children.Add(new TextBlock{Text="측정 서버 모드",FontSize=19,FontWeight=FontWeights.SemiBold});
+                panel.Children.Add(new TextBlock{Text="현재 컴퓨터를 다른 PC에서 측정할 수 있도록 설정합니다.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8)});
+                panel.Children.Add(Button("측정 서버 설정",()=>ShowServerMode(w)));body.Content=panel;
+            }
+            dev.Click+=(_,_)=>DevicePage();local.Click+=(_,_)=>LocalPage();server.Click+=(_,_)=>ServerPage();
+            DevicePage();SetOptionContent(w,"옵션",layout);w.ShowDialog();
+        }
+        finally{optionsOpen=false;}
+    }
+    bool EditDevice(Window owner,TargetProfile? item)
+    {
+        var w=OptionDialog(item==null?"상대 장치 추가":"상대 장치 수정",owner,470,300);
+        var panel=new StackPanel{Margin=new Thickness(18)};
+        var name=new TextBox{Text=item?.Name??""};var ip=new TextBox{Text=item?.Host??""};var pbox=new TextBox{Text=item?.Port??"5201"};
+        foreach(var entry in new[]{("장치 이름",name),("IP / 호스트 주소",ip),("포트",pbox)})
+        {panel.Children.Add(new TextBlock{Text=entry.Item1,Foreground=Muted,FontSize=12});StyleInput(entry.Item2);panel.Children.Add(entry.Item2);}
+        var row=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        row.Children.Add(Button("취소",()=>w.DialogResult=false));
+        row.Children.Add(Button(item==null?"추가":"저장",()=>{
+            var n=name.Text.Trim();var h=ip.Text.Trim();
+            if(n.Length==0||h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(pbox.Text,out var pn)||pn<1||pn>65535)
+            {MessageBox.Show(w,"장치 이름, 주소, 포트(1~65535)를 확인하세요.");return;}
+            if(profiles.Any(x=>x!=item&&string.Equals(x.Name,n,StringComparison.OrdinalIgnoreCase)))
+            {MessageBox.Show(w,"같은 이름의 장치가 이미 등록되어 있습니다.");return;}
+            var replacement=new TargetProfile(n,h,pn.ToString(CultureInfo.InvariantCulture));
+            var next=profiles.ToList();
+            if(item==null)next.Add(replacement);else next[next.IndexOf(item)]=replacement;
+            var selected=targets.SelectedItem as TargetProfile;
+            if(CommitProfiles(w,next,item==null||selected==item?replacement:selected))w.DialogResult=true;
+        }));
+        panel.Children.Add(row);SetOptionContent(w,w.Title,panel);return w.ShowDialog()==true;
+    }
+    bool CommitProfiles(Window owner,List<TargetProfile> next,TargetProfile? selected)
+    {
+        var before=profiles.ToArray();var oldSelected=targets.SelectedItem as TargetProfile;
+        profiles.Clear();profiles.AddRange(next);RefreshProfiles(selected);
+        if(selected!=null)LoadProfile(selected);else ClearTarget();
+        if(Save()){status.Text="장치 목록 저장 완료";return true;}
+        profiles.Clear();profiles.AddRange(before);RefreshProfiles(oldSelected);
+        if(oldSelected!=null)LoadProfile(oldSelected);else ClearTarget();
+        MessageBox.Show(owner,"장치 목록을 저장하지 못했습니다. 변경 전 상태로 되돌렸습니다.");
+        return false;
     }
     static void Open(string url)=>Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
     bool updating;
     async Task CheckUpdate(bool manual)
     {
-        if(updating||active!=null||serverMode||preparingEngine){if(manual)MessageBox.Show("측정, 대기 또는 업데이트 중입니다.");return;}
+        if(updating||active!=null||serverMode||preparingEngine||optionsOpen){if(manual)MessageBox.Show("측정, 대기 또는 업데이트 중입니다.");return;}
         updating=true;
         profileRow.IsEnabled=false;
         foreach(var b in starts)b.IsEnabled=false;
@@ -401,13 +516,13 @@ public sealed class MainWindow : Window
         catch(Exception ex){status.Text="엔진 준비 실패: "+ex.Message+" · 측정 버튼을 누르면 다시 시도합니다.";}
         finally{preparingEngine=false;foreach(var b in starts)b.IsEnabled=true;serverButton.IsEnabled=true;}
     }
-    void ShowServerMode()
+    void ShowServerMode(Window? owner=null)
     {
         if(active!=null||updating||preparingEngine||serverMode)return;
         serverMode=true;
         try
         {
-            var dialog=new Window{Owner=this,Title="상대 PC 대기 모드 (iPerf3 서버)",Width=530,Height=330,MinWidth=440,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
+            var dialog=new Window{Owner=owner??this,Title="상대 PC 대기 모드 (iPerf3 서버)",Width=530,Height=330,MinWidth=440,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Bg,Foreground=Brushes.White,FontFamily=FontFamily,FontSize=14,ShowInTaskbar=false};
             var root=new StackPanel{Margin=new Thickness(18)};
             root.Children.Add(new TextBlock{Text="이 컴퓨터에서 전송 요청을 받습니다.",FontSize=20,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
             root.Children.Add(new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n측정하는 PC에서 이 컴퓨터의 IP와 포트를 등록하세요. 신뢰하는 내부 네트워크에서만 사용하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
@@ -421,7 +536,7 @@ public sealed class MainWindow : Window
             bool closed=false;
             var start=new Button{Content="대기 시작"};StyleButton(start);
             var end=new Button{Content="대기 중지",IsEnabled=false};StyleButton(end,true);
-            row.Children.Add(start);row.Children.Add(end);row.Children.Add(Button("내 IP 확인",ShowLocalAddresses));row.Children.Add(Button("닫기",dialog.Close));
+            row.Children.Add(start);row.Children.Add(end);row.Children.Add(Button("내 IP 확인",()=>ShowLocalAddresses(dialog)));row.Children.Add(Button("닫기",dialog.Close));
             void Stop()
             {
                 session?.Cancel();
@@ -463,7 +578,9 @@ public sealed class MainWindow : Window
     }
     async Task Run(string mode)
     {
-        if(active!=null||updating||serverMode||preparingEngine)return;
+        if(active!=null||updating||serverMode||preparingEngine||optionsOpen)return;
+        if(targets.SelectedItem is not TargetProfile chosen){status.Text="옵션에서 상대 장치를 등록하고 선택하세요.";return;}
+        LoadProfile(chosen);
         var h=host.Text.Trim();
         if(h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535||!int.TryParse(seconds.Text,out int t)||t<1||t>300)
         {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}
