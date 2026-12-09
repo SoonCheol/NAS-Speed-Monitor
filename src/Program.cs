@@ -45,7 +45,7 @@ public static class Program
     }
 }
 public record TargetProfile(string Name,string Host,string Port);
-public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps");
+public record Settings(string Host = "", string Port = "5201", string Seconds = "10", string Engine = "", List<TargetProfile>? Profiles = null, string SelectedName = "", string SpeedUnit = "Gbps", string ServerPort = "5201", bool ServerAutoStart = false);
 public sealed class MainWindow : Window
 {
     static Brush Paint(string hex)=>(Brush)new BrushConverter().ConvertFromString(hex)!;
@@ -61,8 +61,11 @@ public sealed class MainWindow : Window
     static readonly Brush Green = new SolidColorBrush(Color.FromRgb(45,211,169));
     static readonly string SettingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NAS-Speed-Monitor","settings.json");
     readonly TextBox host = new(), port = new(), seconds = new(), targetName = new();
-    bool preparingEngine, serverMode;
-    readonly Button serverButton=new(){Content="상대 PC 대기"};
+    bool preparingEngine;
+    readonly ServerSession listener=new();
+    string serverPort="5201";
+    bool serverAutoStart;
+    bool exiting;
     readonly TextBlock addressHint=new(){Foreground=Muted,FontSize=12,Margin=new Thickness(4,2,0,4)};
     bool optionsOpen;
     readonly ComboBox targets = new(){MinWidth=150,Margin=new Thickness(0,3,6,3),Padding=new Thickness(6),DisplayMemberPath="Name"};
@@ -154,11 +157,12 @@ public sealed class MainWindow : Window
             RefreshProfiles(selected);
             if(selected!=null)LoadProfile(selected);else ClearTarget();
             useMbps=string.Equals(s.SpeedUnit,"Mbps",StringComparison.OrdinalIgnoreCase);
+            serverPort=int.TryParse(s.ServerPort,out int sp)&&sp>=1&&sp<=65535?sp.ToString(CultureInfo.InvariantCulture):"5201";serverAutoStart=s.ServerAutoStart;
         }
         catch{seconds.Text="10";RefreshProfiles(null);ClearTarget();}
         SetUnit(useMbps,false);
-        if(!smokeTest){Closing+=(_,_)=>{active?.Cancel();Save();};
-        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded)await CheckUpdate(false);};}
+        if(!smokeTest){Closing+=(_,_)=>{exiting=true;active?.Cancel();listener.Stop();Save();};
+        Loaded+=async (_,_)=>{await InitializeEngine();if(IsLoaded&&!exiting){if(serverAutoStart)_=listener.StartAsync(int.Parse(serverPort,CultureInfo.InvariantCulture));await CheckUpdate(false);}};}
     }
     UIElement BuildTitleBar()
     {
@@ -359,7 +363,7 @@ public sealed class MainWindow : Window
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsPath)!);
             var selected=(targets.SelectedItem as TargetProfile)?.Name??"";
-            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,"",profiles,selected,useMbps?"Mbps":"Gbps")));
+            File.WriteAllText(SettingsPath,JsonSerializer.Serialize(new Settings(host.Text,port.Text,seconds.Text,"",profiles,selected,useMbps?"Mbps":"Gbps",serverPort,serverAutoStart)));
             return true;
         }
         catch(Exception ex){status.Text="설정 저장 실패: "+ex.Message;return false;}
@@ -388,16 +392,16 @@ public sealed class MainWindow : Window
     void SetOptionContent(Window w,string title,UIElement content)=>AppTheme.SetDialogContent(w,title,content);
     void ShowOptions()
     {
-        if(active!=null||updating||serverMode||preparingEngine||optionsOpen){status.Text="측정 또는 업데이트 중에는 옵션을 열 수 없습니다.";return;}
+        if(active!=null||updating||preparingEngine||optionsOpen){status.Text="측정 또는 업데이트 중에는 옵션을 열 수 없습니다.";return;}
         optionsOpen=true;
         try
         {
-            var w=OptionDialog("옵션",this,610,480);
+            var w=OptionDialog("옵션",this,650,530);
             var layout=new DockPanel{Margin=new Thickness(14)};
             var tabs=new UniformGridCompat(3);DockPanel.SetDock(tabs,Dock.Top);layout.Children.Add(tabs);
             var body=new ContentControl{Margin=new Thickness(0,12,0,0)};layout.Children.Add(body);
-            var dev=Button("상대 장치 관리",()=>{});var local=Button("현재 컴퓨터",()=>{});var server=Button("서버 모드",()=>{});
-            tabs.Children.Add(dev);tabs.Children.Add(local);tabs.Children.Add(server);
+            var dev=Button("클라이언트 모드",()=>{});var local=Button("내 컴퓨터 정보",()=>{});var server=Button("서버 모드",()=>{});
+            tabs.Children.Add(dev);tabs.Children.Add(server);tabs.Children.Add(local);
             void Select(Button current)
             {
                 foreach(var x in new[]{dev,local,server}){x.ClearValue(BackgroundProperty);x.ClearValue(BorderBrushProperty);}
@@ -407,7 +411,12 @@ public sealed class MainWindow : Window
             {
                 Select(dev);
                 var panel=new DockPanel();
-                var add=Button("＋ 상대 장치 추가",()=>{if(EditDevice(w,null))DevicePage();});DockPanel.SetDock(add,Dock.Bottom);panel.Children.Add(add);
+                var header=new DockPanel{Margin=new Thickness(0,0,0,8)};
+                var actionsTop=new StackPanel{Orientation=Orientation.Horizontal};DockPanel.SetDock(actionsTop,Dock.Right);header.Children.Add(actionsTop);
+                actionsTop.Children.Add(Button("서버 검색",()=>{if(SearchServers(w))DevicePage();}));
+                actionsTop.Children.Add(Button("＋ 수동 등록",()=>{if(EditDevice(w,null))DevicePage();}));
+                header.Children.Add(new TextBlock{Text="등록된 서버",FontSize=17,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+                DockPanel.SetDock(header,Dock.Top);panel.Children.Add(header);
                 var list=new StackPanel();
                 foreach(var item in profiles.ToArray())
                 {
@@ -428,7 +437,7 @@ public sealed class MainWindow : Window
                     row.Children.Add(identity);
                     list.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,0,6),Padding=new Thickness(6,3,6,3),Child=row});
                 }
-                if(profiles.Count==0)list.Children.Add(new TextBlock{Text="등록된 상대 장치가 없습니다.",Foreground=Muted,Margin=new Thickness(8)});
+                if(profiles.Count==0)list.Children.Add(new TextBlock{Text="등록된 서버가 없습니다.",Foreground=Muted,Margin=new Thickness(8)});
                 panel.Children.Add(new ScrollViewer{Content=list,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
                 body.Content=panel;
             }
@@ -439,24 +448,85 @@ public sealed class MainWindow : Window
                 panel.Children.Add(new TextBlock{Text=Environment.MachineName,Foreground=Muted,Margin=new Thickness(0,8,0,8)});
                 panel.Children.Add(Button("내 IP 주소 확인 및 복사",()=>ShowLocalAddresses(w)));body.Content=panel;
             }
+            Action? detachServer=null;
             void ServerPage()
             {
-                Select(server);var panel=new StackPanel{Margin=new Thickness(10)};
-                panel.Children.Add(new TextBlock{Text="측정 서버 모드",FontSize=19,FontWeight=FontWeights.SemiBold});
-                panel.Children.Add(new TextBlock{Text="현재 컴퓨터를 다른 PC에서 측정할 수 있도록 설정합니다.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8)});
-                panel.Children.Add(Button("측정 서버 설정",()=>ShowServerMode(w)));body.Content=panel;
+                Select(server);detachServer?.Invoke();
+                var panel=new DockPanel();
+                var bottom=new StackPanel();
+                var auto=new CheckBox{Content="프로그램 시작 시 서버 자동 실행",IsChecked=serverAutoStart,Foreground=Brushes.White,Margin=new Thickness(4,8,0,4)};
+                bool restoring=false;
+                auto.Checked+=(_,_)=>{if(restoring)return;var previous=serverAutoStart;serverAutoStart=true;if(!Save()){serverAutoStart=previous;restoring=true;auto.IsChecked=previous;restoring=false;}};
+                auto.Unchecked+=(_,_)=>{if(restoring)return;var previous=serverAutoStart;serverAutoStart=false;if(!Save()){serverAutoStart=previous;restoring=true;auto.IsChecked=previous;restoring=false;}};
+                bottom.Children.Add(auto);
+                var actionRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+                var start=Button("서버 시작",()=>{});var stopServer=Button("서버 중지",listener.Stop);StyleButton(stopServer,true);
+                actionRow.Children.Add(start);actionRow.Children.Add(stopServer);bottom.Children.Add(actionRow);
+                DockPanel.SetDock(bottom,Dock.Bottom);panel.Children.Add(bottom);
+                var fields=new StackPanel();
+                var state=new TextBlock{FontSize=16,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};fields.Children.Add(state);
+                fields.Children.Add(new TextBlock{Text="컴퓨터 이름: "+Environment.MachineName,Foreground=Muted,Margin=new Thickness(0,0,0,8)});
+                var portRow=new DockPanel();var portBox=new TextBox{Text=serverPort,Width=100};StyleInput(portBox);
+                DockPanel.SetDock(portBox,Dock.Right);portRow.Children.Add(portBox);portRow.Children.Add(new TextBlock{Text="서버 포트",VerticalAlignment=VerticalAlignment.Center});fields.Children.Add(portRow);
+                fields.Children.Add(new TextBlock{Text="클라이언트 접속 주소",Foreground=Muted,Margin=new Thickness(0,8,0,4)});
+                var addresses=new StackPanel();fields.Children.Add(addresses);
+                void RenderAddresses()
+                {
+                    addresses.Children.Clear();
+                    foreach(var address in NetworkDiscovery.LocalAddresses())
+                    {
+                        string endpoint=address.Address.AddressFamily==AddressFamily.InterNetworkV6?$"[{address.Address}]:{portBox.Text}":$"{address.Address}:{portBox.Text}";
+                        var line=new DockPanel();var copy=Button("전체 복사",()=>{try{Clipboard.SetText(endpoint);}catch(Exception ex){MessageBox.Show(w,ex.Message);}});
+                        DockPanel.SetDock(copy,Dock.Right);line.Children.Add(copy);
+                        var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+                        identity.Children.Add(new TextBlock{Text=address.Adapter+" · "+(address.Address.AddressFamily==AddressFamily.InterNetwork?"IPv4":"IPv6"),Foreground=Muted,FontSize=12});
+                        identity.Children.Add(new TextBlock{Text=endpoint,FontSize=16,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
+                        line.Children.Add(identity);addresses.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(8,3,8,3),Margin=new Thickness(0,0,0,5),Child=line});
+                    }
+                    if(addresses.Children.Count==0)addresses.Children.Add(new TextBlock{Text="사용 가능한 네트워크 주소가 없습니다.",Foreground=Muted});
+                }
+                void Refresh()
+                {
+                    state.Text=listener.Status;state.Foreground=listener.Listening?Green:Muted;
+                    start.IsEnabled=!listener.Running;stopServer.IsEnabled=listener.Running;portBox.IsEnabled=!listener.Running;
+                    if(listener.Running&&listener.Port>0&&portBox.Text!=listener.Port.ToString())portBox.Text=listener.Port.ToString();
+                }
+                void SavePort()
+                {
+                    if(listener.Running)return;
+                    if(int.TryParse(portBox.Text,out int pn)&&pn>=1&&pn<=65535)
+                    {
+                        var before=serverPort;serverPort=pn.ToString(CultureInfo.InvariantCulture);
+                        if(!Save()){serverPort=before;portBox.Text=before;}
+                    }
+                    else portBox.Text=serverPort;
+                }
+                portBox.TextChanged+=(_,_)=>RenderAddresses();
+                portBox.LostKeyboardFocus+=(_,_)=>SavePort();
+                start.Click+=async (_,_)=>{
+                    if(!int.TryParse(portBox.Text,out int pn)||pn<1||pn>65535){MessageBox.Show(w,"포트는 1~65535 사이로 입력하세요.");return;}
+                    var before=serverPort;serverPort=pn.ToString(CultureInfo.InvariantCulture);
+                    if(!Save()){serverPort=before;return;}
+                    await listener.StartAsync(pn);
+                };
+                listener.Changed+=Refresh;detachServer=()=>{listener.Changed-=Refresh;detachServer=null;};
+                fields.Children.Add(Button("IP 주소 새로 확인",RenderAddresses));
+                fields.Children.Add(new TextBlock{Text="옵션을 닫아도 서버 대기는 유지됩니다. 서버와 클라이언트는 독립적으로 작동합니다. 신뢰하는 내부 네트워크에서만 사용하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0)});
+                panel.Children.Add(new ScrollViewer{Content=fields,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+                body.Content=panel;RenderAddresses();Refresh();
             }
-            dev.Click+=(_,_)=>DevicePage();local.Click+=(_,_)=>LocalPage();server.Click+=(_,_)=>ServerPage();
+            dev.Click+=(_,_)=>{detachServer?.Invoke();DevicePage();};local.Click+=(_,_)=>{detachServer?.Invoke();LocalPage();};server.Click+=(_,_)=>ServerPage();
+            w.Closed+=(_,_)=>detachServer?.Invoke();
             DevicePage();SetOptionContent(w,"옵션",layout);w.ShowDialog();
         }
         finally{optionsOpen=false;}
     }
-    bool EditDevice(Window owner,TargetProfile? item)
+    bool EditDevice(Window owner,TargetProfile? item,TargetProfile? suggestion=null)
     {
-        var w=OptionDialog(item==null?"상대 장치 추가":"상대 장치 수정",owner,470,300);
+        var w=OptionDialog(item==null?"서버 등록":"서버 수정",owner,470,300);
         var panel=new StackPanel{Margin=new Thickness(18)};
-        var name=new TextBox{Text=item?.Name??""};var ip=new TextBox{Text=item?.Host??""};var pbox=new TextBox{Text=item?.Port??"5201"};
-        foreach(var entry in new[]{("장치 이름",name),("IP / 호스트 주소",ip),("포트",pbox)})
+        var name=new TextBox{Text=item?.Name??suggestion?.Name??""};var ip=new TextBox{Text=item?.Host??suggestion?.Host??""};var pbox=new TextBox{Text=item?.Port??suggestion?.Port??"5201"};
+        foreach(var entry in new[]{("서버 이름",name),("IP / 호스트 주소",ip),("포트",pbox)})
         {panel.Children.Add(new TextBlock{Text=entry.Item1,Foreground=Muted,FontSize=12});StyleInput(entry.Item2);panel.Children.Add(entry.Item2);}
         var row=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         row.Children.Add(Button("취소",()=>w.DialogResult=false));
@@ -466,6 +536,8 @@ public sealed class MainWindow : Window
             {MessageBox.Show(w,"장치 이름, 주소, 포트(1~65535)를 확인하세요.");return;}
             if(profiles.Any(x=>x!=item&&string.Equals(x.Name,n,StringComparison.OrdinalIgnoreCase)))
             {MessageBox.Show(w,"같은 이름의 장치가 이미 등록되어 있습니다.");return;}
+            if(profiles.Any(x=>x!=item&&string.Equals(x.Host,h,StringComparison.OrdinalIgnoreCase)&&int.TryParse(x.Port,out int existing)&&existing==pn))
+            {MessageBox.Show(w,"같은 주소와 포트가 이미 등록되어 있습니다.");return;}
             var replacement=new TargetProfile(n,h,pn.ToString(CultureInfo.InvariantCulture));
             var next=profiles.ToList();
             if(item==null)next.Add(replacement);else next[next.IndexOf(item)]=replacement;
@@ -489,7 +561,7 @@ public sealed class MainWindow : Window
     bool updating;
     async Task CheckUpdate(bool manual)
     {
-        if(updating||active!=null||serverMode||preparingEngine||optionsOpen){if(manual)MessageBox.Show("측정, 대기 또는 업데이트 중입니다.");return;}
+        if(updating||active!=null||preparingEngine||optionsOpen){if(manual)MessageBox.Show("측정, 대기 또는 업데이트 중입니다.");return;}
         updating=true;
         profileRow.IsEnabled=false;
         foreach(var b in starts)b.IsEnabled=false;
@@ -510,7 +582,7 @@ public sealed class MainWindow : Window
     async Task InitializeEngine()
     {
         preparingEngine=true;
-        foreach(var b in starts)b.IsEnabled=false;serverButton.IsEnabled=false;
+        foreach(var b in starts)b.IsEnabled=false;
         status.Text="iPerf3 측정 엔진 준비 중…";
         try
         {
@@ -518,78 +590,75 @@ public sealed class MainWindow : Window
             status.Text="측정 준비 완료 · 상대 장치를 선택하세요.";
         }
         catch(Exception ex){status.Text="엔진 준비 실패: "+ex.Message+" · 측정 버튼을 누르면 다시 시도합니다.";}
-        finally{preparingEngine=false;foreach(var b in starts)b.IsEnabled=true;serverButton.IsEnabled=true;}
+        finally{preparingEngine=false;foreach(var b in starts)b.IsEnabled=true;}
     }
-    void ShowServerMode(Window? owner=null)
+    bool SearchServers(Window owner)
     {
-        if(active!=null||updating||preparingEngine||serverMode)return;
-        serverMode=true;
-        try
-        {
-            var dialog=OptionDialog("측정 서버 모드",owner??this,560,380);
-            var root=new StackPanel{Margin=new Thickness(18)};
-            root.Children.Add(new TextBlock{Text="이 컴퓨터에서 전송 요청을 받습니다.",FontSize=20,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
-            root.Children.Add(new TextBlock{Text=$"컴퓨터 이름: {Environment.MachineName}\n측정하는 PC에서 이 컴퓨터의 IP와 포트를 등록하세요. 신뢰하는 내부 네트워크에서만 사용하세요.",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
-            var portBox=new TextBox{Text="5201",Width=125,HorizontalAlignment=HorizontalAlignment.Left};StyleInput(portBox);
-            root.Children.Add(new TextBlock{Text="대기 포트",Margin=new Thickness(0,8,0,0)});root.Children.Add(portBox);
-            var info=new TextBlock{Text="대기 중이 아닙니다.",Foreground=Muted,TextWrapping=TextWrapping.Wrap,MinHeight=45,Margin=new Thickness(0,8,0,0)};root.Children.Add(info);
-            var row=new StackPanel{Orientation=Orientation.Horizontal};
-            root.Children.Add(row);
-            Process? server=null;
-            CancellationTokenSource? session=null;
-            bool closed=false;
-            var start=new Button{Content="대기 시작"};StyleButton(start);
-            var end=new Button{Content="대기 중지",IsEnabled=false};StyleButton(end,true);
-            row.Children.Add(start);row.Children.Add(end);row.Children.Add(Button("내 IP 확인",()=>ShowLocalAddresses(dialog)));row.Children.Add(Button("닫기",dialog.Close));
-            void Stop()
-            {
-                session?.Cancel();
-                try{if(server!=null&&!server.HasExited)server.Kill(true);}catch{}
-            }
-            end.Click+=(_,_)=>Stop();
-            dialog.Closing+=(_,_)=>{closed=true;Stop();};
-            start.Click+=async (_,_)=>
-            {
-                if(session!=null)return;
-                if(!int.TryParse(portBox.Text,out var listenPort)||listenPort<1||listenPort>65535){info.Text="포트는 1~65535 사이로 입력하세요.";return;}
-                using var cts=new CancellationTokenSource();session=cts;
-                start.IsEnabled=false;end.IsEnabled=true;portBox.IsEnabled=false;
-                info.Text="측정 엔진 준비 중…";
-                try
+        var w=OptionDialog("iPerf3 서버 검색",owner,620,460);
+        var root=new DockPanel{Margin=new Thickness(14)};
+        var header=new StackPanel();
+        header.Children.Add(new TextBlock{Text="현재 연결된 사설 IPv4 네트워크 검색 (각 어댑터 최대 /24 범위)",Foreground=Muted,TextWrapping=TextWrapping.Wrap});
+        var row=new StackPanel{Orientation=Orientation.Horizontal};
+        var pbox=new TextBox{Text="5201",Width=100};StyleInput(pbox);
+        row.Children.Add(new TextBlock{Text="검색 포트",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
+        row.Children.Add(pbox);
+        var start=Button("검색 시작",()=>{});var cancel=Button("검색 중지",()=>{});cancel.IsEnabled=false;
+        row.Children.Add(start);row.Children.Add(cancel);header.Children.Add(row);
+        var info=new TextBlock{Foreground=Muted,Text="검색할 포트를 확인한 후 시작하세요.",Margin=new Thickness(0,4,0,8),TextWrapping=TextWrapping.Wrap};header.Children.Add(info);
+        DockPanel.SetDock(header,Dock.Top);root.Children.Add(header);
+        var results=new StackPanel();root.Children.Add(new ScrollViewer{Content=results,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        bool changed=false,closed=false;CancellationTokenSource? scan=null;
+        w.Closed+=(_,_)=>{closed=true;scan?.Cancel();};
+        cancel.Click+=(_,_)=>scan?.Cancel();
+        start.Click+=async (_,_)=>{
+            if(scan!=null)return;
+            if(!int.TryParse(pbox.Text,out int pn)||pn<1||pn>65535){info.Text="포트는 1~65535 사이로 입력하세요.";return;}
+            using var cts=new CancellationTokenSource();scan=cts;
+            start.IsEnabled=pbox.IsEnabled=false;cancel.IsEnabled=true;results.Children.Clear();
+            int found=0,done=0;
+            var progress=new Progress<(int Done,int Total,IPAddress? Found)>(r=>{
+                if(closed||scan!=cts||cts.IsCancellationRequested)return;
+                done=Math.Max(done,r.Done);
+                if(r.Found!=null)
                 {
-                    var exe=await EngineProvisioner.PrepareAsync(cts.Token);
-                    cts.Token.ThrowIfCancellationRequested();
-                    var psi=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!};
-                    foreach(var arg in new[]{"-s","-p",listenPort.ToString(CultureInfo.InvariantCulture),"--forceflush"})psi.ArgumentList.Add(arg);
-                    using var process=Process.Start(psi)??throw new InvalidOperationException("대기 서버 실행 실패");
-                    server=process;
-                    using var registration=cts.Token.Register(()=>{try{if(!process.HasExited)process.Kill(true);}catch{}});
-                    info.Text=$"포트 {listenPort}에서 서버 시작 중…";
-                    process.OutputDataReceived+=(_,e)=>{if(e.Data?.Contains("Server listening",StringComparison.OrdinalIgnoreCase)==true)Dispatcher.BeginInvoke(new Action(()=>{if(!closed&&!cts.IsCancellationRequested)info.Text=$"연결 대기 중 · TCP {listenPort}";}));};
-                    var errors=process.StandardError.ReadToEndAsync();
-                    process.BeginOutputReadLine();
-                    await process.WaitForExitAsync();
-                    var stderr=await errors;
-                    if(!closed)info.Text=cts.IsCancellationRequested?"대기 중지됨.":$"대기 서버 종료 (코드 {process.ExitCode}) {stderr.Trim()}";
+                    found++;
+                    string address=r.Found.ToString(),portText=pn.ToString(CultureInfo.InvariantCulture);
+                    var line=new DockPanel();
+                    bool exists=profiles.Any(x=>string.Equals(x.Host,address,StringComparison.OrdinalIgnoreCase)&&x.Port==portText);
+                    var add=Button(exists?"등록됨":"저장",()=>{});add.IsEnabled=!exists;
+                    add.Click+=(_,_)=>{if(EditDevice(w,null,new TargetProfile(address,address,portText))){changed=true;add.Content="등록됨";add.IsEnabled=false;}};
+                    DockPanel.SetDock(add,Dock.Right);line.Children.Add(add);
+                    var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+                    identity.Children.Add(new TextBlock{Text=$"{address}:{portText}",FontWeight=FontWeights.SemiBold});
+                    identity.Children.Add(new TextBlock{Text="iPerf3 연결 시험 성공",Foreground=Green,FontSize=12});line.Children.Add(identity);
+                    results.Children.Add(new Border{Background=FieldBg,BorderBrush=FieldEdge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(8),Margin=new Thickness(0,0,0,6),Child=line});
                 }
-                catch(OperationCanceledException){if(!closed)info.Text="대기 중지됨.";}
-                catch(Exception ex){if(!closed)info.Text="대기 실패: "+ex.Message;}
-                finally{server=null;session=null;if(!closed){start.IsEnabled=true;end.IsEnabled=false;portBox.IsEnabled=true;}}
-            };
-            SetOptionContent(dialog,"측정 서버 모드",root);dialog.ShowDialog();
-        }
-        finally{serverMode=false;}
+                info.Text=$"검색 중 {done}/{r.Total} · 발견 {found}개";
+            });
+            try
+            {
+                info.Text="측정 엔진 준비 중…";
+                var exe=await EngineProvisioner.PrepareAsync(cts.Token);
+                var count=await NetworkDiscovery.ScanAsync(exe,pn,progress,cts.Token);
+                await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.Background);
+                if(!closed)info.Text=$"검색 완료 · {count}개 확인. 사용 중이거나 방화벽으로 차단된 서버는 검색되지 않을 수 있습니다.";
+            }
+            catch(OperationCanceledException){if(!closed)info.Text="검색 중지됨";}
+            catch(Exception ex){if(!closed)info.Text="검색 실패: "+ex.Message;}
+            finally{scan=null;if(!closed){start.IsEnabled=pbox.IsEnabled=true;cancel.IsEnabled=false;}}
+        };
+        SetOptionContent(w,"iPerf3 서버 검색",root);w.ShowDialog();return changed;
     }
     async Task Run(string mode)
     {
-        if(active!=null||updating||serverMode||preparingEngine||optionsOpen)return;
+        if(active!=null||updating||preparingEngine||optionsOpen)return;
         if(targets.SelectedItem is not TargetProfile chosen){status.Text="옵션에서 상대 장치를 등록하고 선택하세요.";return;}
         LoadProfile(chosen);
         var h=host.Text.Trim();
         if(h.Length==0||h.StartsWith('-')||h.Any(char.IsWhiteSpace)||!int.TryParse(port.Text,out int p)||p<1||p>65535||!int.TryParse(seconds.Text,out int t)||t<1||t>300)
         {status.Text="NAS 주소, 포트(1~65535), 측정 시간(1~300초)을 확인하세요.";return;}
         Save();using var cts=new CancellationTokenSource();active=cts;
-        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=serverButton.IsEnabled=false;
+        foreach(var b in starts)b.IsEnabled=false;stop.IsEnabled=true;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=false;
         upSamples.Clear();downSamples.Clear();up.Reset();down.Reset();plot.Clear();summary.Text="";
         try
         {
@@ -605,7 +674,7 @@ public sealed class MainWindow : Window
         }
         catch(OperationCanceledException){status.Text="측정 중단 또는 시간 초과 · 부분 결과"; }
         catch(Exception ex){status.Text="측정 실패: "+ex.Message;}
-        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=serverButton.IsEnabled=true;}
+        finally{active=null;foreach(var b in starts)b.IsEnabled=true;stop.IsEnabled=false;host.IsEnabled=port.IsEnabled=seconds.IsEnabled=profileRow.IsEnabled=true;}
     }
     static double Average(List<(double Time,double Rate)> s)=>s.Sum(x=>x.Time*x.Rate)/s.Sum(x=>x.Time);
     static string Unit(bool mbps)=>mbps?"Mbps":"Gbps";
